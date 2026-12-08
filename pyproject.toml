@@ -2,4 +2,14 @@
 name = "agent"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "deepagents>=0.7.46",
+    "fastapi>=0.165.2",
+    "langchain>=1.5.2",
+    "langchain-openai>=1.8.8",
+    "langgraph-checkpoint-postgres>=3.2.1",
+    "psycopg[binary]>=3.2,<4",
+    "python-dotenv>=1.2.4",
+    "tavily>=1.1.0",
+    "uvicorn>=0.56.0",
+]
