@@ -26,6 +26,7 @@ from langchain_core.embeddings import Embeddings
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
+from app.Tools.local_embeddings import LocalBgeEmbeddings
 from app.Tools.postgreSqlOperation import PostgresMemoryStore
 
 
@@ -54,39 +55,6 @@ class FixtureEmbeddings(Embeddings):
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         return [self.embed_query(text) for text in texts]
-
-
-class LocalBgeEmbeddings(Embeddings):
-    """Use a BGE Chinese ONNX model locally, without uploading the fixture."""
-
-    def __init__(self, directory: Path):
-        import onnxruntime
-        from tokenizers import Tokenizer
-
-        self._model = onnxruntime.InferenceSession(
-            str(directory / "model_quantized.onnx"), providers=["CPUExecutionProvider"]
-        )
-        self._tokenizer = Tokenizer.from_file(str(directory / "tokenizer.json"))
-        self._tokenizer.enable_padding()
-        self._tokenizer.enable_truncation(max_length=256)
-
-    def embed_documents(self, texts: list[str]) -> list[list[float]]:
-        import numpy as np
-
-        vectors = []
-        for offset in range(0, len(texts), 8):
-            tokens = self._tokenizer.encode_batch(texts[offset:offset + 8])
-            features = {
-                "input_ids": [token.ids for token in tokens],
-                "attention_mask": [token.attention_mask for token in tokens],
-                "token_type_ids": [token.type_ids for token in tokens],
-            }
-            inputs = {item.name: np.array(features[item.name], dtype=np.int64) for item in self._model.get_inputs()}
-            vectors.extend(self._model.run(None, inputs)[0][:, 0, :].tolist())
-        return vectors
-
-    def embed_query(self, text: str) -> list[float]:
-        return self.embed_documents(["为这个句子生成表示以用于检索相关文章：" + text])[0]
 
 
 class CachedEmbeddings(Embeddings):

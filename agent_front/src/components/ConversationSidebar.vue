@@ -1,23 +1,37 @@
 <script setup lang="ts">
-import { MessageSquare, Plus, Trash2 } from 'lucide-vue-next'
+import { MessageSquare, Plus, RefreshCw, Trash2 } from 'lucide-vue-next'
 
 export interface ConversationItem {
   id: string
   title: string
   createdAt: number
+  updatedAt?: number
+  isDraft?: boolean
 }
 
 defineProps<{
   conversations: ConversationItem[]
-  activeId: string
+  activeId: string | null
   disabled: boolean
+  loading?: boolean
+  error?: string | null
 }>()
 
 const emit = defineEmits<{
   select: [id: string]
   create: []
   remove: [id: string]
+  refresh: []
 }>()
+
+function formatTimeLabel(conv: ConversationItem): string {
+  if (conv.isDraft) return '未发送'
+  const ts = conv.updatedAt ?? conv.createdAt
+  if (!ts) return ''
+  const d = new Date(ts)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })
+}
 </script>
 
 <template>
@@ -34,9 +48,26 @@ const emit = defineEmits<{
       </button>
     </div>
 
-    <div class="sidebar-label">会话列表（固定 UUID）</div>
+    <div class="sidebar-header-row">
+      <span class="sidebar-label">会话列表（固定 UUID）</span>
+      <button
+        type="button"
+        class="refresh-btn"
+        title="从服务端刷新会话列表"
+        :disabled="disabled || loading"
+        @click="emit('refresh')"
+      >
+        <RefreshCw :size="13" :class="{ spin: loading }" />
+      </button>
+    </div>
 
-    <div class="conv-list">
+    <div v-if="error" class="sidebar-error">{{ error }}</div>
+
+    <div v-if="loading && conversations.length === 0" class="sidebar-loading">
+      正在加载历史会话...
+    </div>
+
+    <div v-else class="conv-list">
       <div
         v-for="conv in conversations"
         :key="conv.id"
@@ -48,7 +79,12 @@ const emit = defineEmits<{
           <MessageSquare :size="14" />
         </div>
         <div class="conv-info">
-          <div class="conv-title" :title="conv.title">{{ conv.title }}</div>
+          <div class="conv-title-row">
+            <div class="conv-title" :title="conv.title">{{ conv.title }}</div>
+            <span class="conv-badge" :class="{ draft: conv.isDraft }">
+              {{ formatTimeLabel(conv) }}
+            </span>
+          </div>
           <div class="conv-uuid" :title="`固定会话 ID: ${conv.id}`">
             {{ conv.id }}
           </div>
@@ -109,13 +145,59 @@ const emit = defineEmits<{
   cursor: not-allowed;
 }
 
-.sidebar-label {
+.sidebar-header-row {
   padding: 10px 12px 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sidebar-label {
   font-size: 11px;
   font-weight: 600;
   color: var(--text-muted);
   text-transform: uppercase;
   letter-spacing: 0.04em;
+}
+
+.refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-app);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.refresh-btn:hover:not(:disabled) {
+  background: var(--bg-muted);
+  color: var(--text-primary);
+}
+
+.refresh-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.sidebar-error {
+  margin: 0 10px 6px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 11.5px;
+}
+
+.sidebar-loading {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .conv-list {
@@ -167,6 +249,13 @@ const emit = defineEmits<{
   min-width: 0;
 }
 
+.conv-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
 .conv-title {
   font-size: 13px;
   font-weight: 600;
@@ -174,6 +263,21 @@ const emit = defineEmits<{
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.conv-badge {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--bg-muted);
+  color: var(--text-muted);
+}
+
+.conv-badge.draft {
+  background: var(--brand-soft);
+  color: var(--brand-primary);
 }
 
 .conv-uuid {

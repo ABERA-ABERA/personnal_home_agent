@@ -1,4 +1,15 @@
-export type FastApiSseEventType = 'text_delta' | 'tool_start' | 'tool_end' | 'done' | 'error' | 'unknown'
+export type FastApiSseEventType =
+  | 'text_delta'
+  | 'content_block'
+  | 'tool_start'
+  | 'tool_end'
+  | 'message_meta'
+  | 'usage'
+  | 'interrupted'
+  | 'interrupt'
+  | 'done'
+  | 'error'
+  | 'unknown'
 
 export interface TextDeltaPayload {
   delta: string
@@ -13,6 +24,10 @@ export interface ToolEndPayload {
   id: string
   name: string
   duration_ms: number
+}
+
+export interface ContentBlockPayload {
+  block: Record<string, unknown>
 }
 
 export interface RawSseLogItem {
@@ -32,10 +47,12 @@ export interface StreamRunSummary {
   threadId: string
   question: string
   requestUrl: string
-  status: 'idle' | 'streaming' | 'completed' | 'error' | 'aborted'
+  authHeader: string | null
+  status: 'idle' | 'streaming' | 'interrupted' | 'completed' | 'error' | 'aborted'
   startedAt: number | null
   endedAt: number | null
   eventCount: number
   textChunkCount: number
+  imageCount: number
   toolCallCount: number
 }

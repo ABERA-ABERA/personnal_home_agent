@@ -1,0 +1,88 @@
+2026-12-10 18:04:48,085 INFO ========== 会话权限与边界测试开始 ==========
+2026-12-10 18:04:48,085 INFO 
+================================================================================
+2026-12-10 18:04:48,085 INFO 测试函数：ConversationControllerAuthTests.test_conversation_routes_reject_requests_without_bearer_token
+2026-12-10 18:04:48,085 INFO 测试功能：未携带 Bearer Token 的会话请求必须返回 401。
+2026-12-10 18:04:48,085 INFO --------------------------------------------------------------------------------
+2026-12-10 18:04:48,085 INFO 输入：GET /conversations，无 Authorization 头；输出：HTTP 401 body={"detail":"Not authenticated"}
+2026-12-10 18:04:48,094 INFO 测试函数结束：test_conversation_routes_reject_requests_without_bearer_token
+2026-12-10 18:04:48,094 INFO ================================================================================
+
+2026-12-10 18:04:48,094 INFO 
+================================================================================
+2026-12-10 18:04:48,094 INFO 测试函数：ConversationControllerAuthTests.test_list_endpoint_uses_jwt_user_not_spoofed_user_id_query
+2026-12-10 18:04:48,094 INFO 测试功能：用户伪造 user_id 查询参数时，列表接口仍使用鉴权依赖给出的用户。
+2026-12-10 18:04:48,094 INFO --------------------------------------------------------------------------------
+2026-12-10 18:04:48,121 INFO 输入：GET /conversations?user_id=f612af6f-ac58-40e1-b2a5-2920fd1cf98d；鉴权用户=a73b6ac6-0180-459e-b93c-4b3178055982
+2026-12-10 18:04:48,121 INFO 输出：HTTP 200 body=[] service_user_ids=[UUID('a73b6ac6-0180-459e-b93c-4b3178055982')]
+2026-12-10 18:04:48,125 INFO 测试函数结束：test_list_endpoint_uses_jwt_user_not_spoofed_user_id_query
+2026-12-10 18:04:48,128 INFO ================================================================================
+
+2026-12-10 18:04:48,133 INFO 
+================================================================================
+2026-12-10 18:04:48,133 INFO 测试函数：ConversationControllerAuthTests.test_message_endpoint_uses_jwt_user_when_session_and_user_are_spoofed
+2026-12-10 18:04:48,133 INFO 测试功能：伪造路径会话 ID 和 user_id 查询参数不能改变当前鉴权用户。
+2026-12-10 18:04:48,133 INFO --------------------------------------------------------------------------------
+2026-12-10 18:04:48,141 INFO 输入：GET /conversations/37f3daa9-670d-4c0b-aecb-73e627dfff3b:9e0c39d6-184f-495d-bf7c-21a83cdb51d8/messages?user_id=37f3daa9-670d-4c0b-aecb-73e627dfff3b；鉴权用户=1facd0d5-6149-4d39-b025-9bb06af36580
+2026-12-10 18:04:48,141 INFO 输出：HTTP 200 body=[] service_calls=[(UUID('1facd0d5-6149-4d39-b025-9bb06af36580'), '37f3daa9-670d-4c0b-aecb-73e627dfff3b:9e0c39d6-184f-495d-bf7c-21a83cdb51d8')]
+2026-12-10 18:04:48,145 INFO 测试函数结束：test_message_endpoint_uses_jwt_user_when_session_and_user_are_spoofed
+2026-12-10 18:04:48,145 INFO ================================================================================
+
+2026-12-10 18:04:48,149 INFO 
+================================================================================
+2026-12-10 18:04:48,149 INFO 测试函数：ConversationMapperScopeTests.test_message_query_filters_user_id_and_thread_id
+2026-12-10 18:04:48,149 INFO 测试功能：消息 SQL 必须将 user_id 与组合后的 thread_id 同时作为查询条件。
+2026-12-10 18:04:48,149 INFO --------------------------------------------------------------------------------
+2026-12-10 18:04:48,156 INFO 输入：user_id=05fc4cb2-e274-4799-94d2-2485118cf6d5 thread_id=05fc4cb2-e274-4799-94d2-2485118cf6d5:53350f3e-826e-4410-b9a9-67d2bec81770:4f74d733-c9c3-4098-81d3-2c69d77689bb
+2026-12-10 18:04:48,156 INFO 输出 SQL：SELECT public."ConversationMessage".id, public."ConversationMessage".user_id, public."ConversationMessage".role, public."ConversationMessage".thread_id, public."ConversationMessage".session_seq, public."ConversationMessage".content, public."ConversationMessage".price, public."ConversationMessage".usage, public."ConversationMessage".cache_hit, public."ConversationMessage".is_pinned, public."ConversationMessage".is_deleted, public."ConversationMessage".created_at 
+FROM public."ConversationMessage" 
+WHERE public."ConversationMessage".user_id = %(user_id_1)s::UUID AND public."ConversationMessage".thread_id = %(thread_id_1)s::VARCHAR ORDER BY public."ConversationMessage".session_seq ASC
+2026-12-10 18:04:48,156 INFO 输出 SQL bind 参数：{'user_id_1': UUID('05fc4cb2-e274-4799-94d2-2485118cf6d5'), 'thread_id_1': '05fc4cb2-e274-4799-94d2-2485118cf6d5:53350f3e-826e-4410-b9a9-67d2bec81770:4f74d733-c9c3-4098-81d3-2c69d77689bb'}；返回消息数=0
+2026-12-10 18:04:48,159 INFO 测试函数结束：test_message_query_filters_user_id_and_thread_id
+2026-12-10 18:04:48,159 INFO ================================================================================
+
+2026-12-10 18:04:48,163 INFO 
+================================================================================
+2026-12-10 18:04:48,163 INFO 测试函数：ConversationMapperScopeTests.test_session_list_query_is_scoped_to_user_id
+2026-12-10 18:04:48,164 INFO 测试功能：会话汇总 SQL 必须按当前 user_id 查询。
+2026-12-10 18:04:48,164 INFO --------------------------------------------------------------------------------
+2026-12-10 18:04:48,168 INFO 输入：authenticated_user_id=e9e8a121-cf3f-432e-baa7-8c2b3a997bf2
+2026-12-10 18:04:48,168 INFO 输出 SQL：SELECT public."ConversationMessage".thread_id AS thread_id, min(public."ConversationMessage".created_at) AS created_at, max(public."ConversationMessage".created_at) AS updated_at 
+FROM public."ConversationMessage" 
+WHERE public."ConversationMessage".user_id = %(user_id_1)s::UUID AND public."ConversationMessage".is_deleted IS false GROUP BY public."ConversationMessage".thread_id ORDER BY max(public."ConversationMessage".created_at) DESC
+2026-12-10 18:04:48,168 INFO 输出 SQL bind 参数：{'user_id_1': UUID('e9e8a121-cf3f-432e-baa7-8c2b3a997bf2')}；返回会话数=0
+2026-12-10 18:04:48,170 INFO 测试函数结束：test_session_list_query_is_scoped_to_user_id
+2026-12-10 18:04:48,170 INFO ================================================================================
+
+2026-12-10 18:04:48,174 INFO 
+================================================================================
+2026-12-10 18:04:48,174 INFO 测试函数：ConversationServiceBoundaryTests.test_empty_and_overlong_session_ids_are_rejected_before_query
+2026-12-10 18:04:48,174 INFO 测试功能：空白和组合后超长的会话 ID 必须在查询数据库前拒绝。
+2026-12-10 18:04:48,174 INFO --------------------------------------------------------------------------------
+2026-12-10 18:04:48,178 INFO 输入：user_id=90d76ae8-a4fe-4ec4-8f2d-fc1a0bb1ddad session_id_length=0；输出：HTTP 422 detail=session_id 不能为空
+2026-12-10 18:04:48,178 INFO 输入：user_id=90d76ae8-a4fe-4ec4-8f2d-fc1a0bb1ddad session_id_length=3；输出：HTTP 422 detail=session_id 不能为空
+2026-12-10 18:04:48,178 INFO 输入：user_id=90d76ae8-a4fe-4ec4-8f2d-fc1a0bb1ddad session_id_length=255；输出：HTTP 422 detail=user_id 与 session_id 组合后的 thread_id 不能超过 255 个字符
+2026-12-10 18:04:48,180 INFO 测试函数结束：test_empty_and_overlong_session_ids_are_rejected_before_query
+2026-12-10 18:04:48,180 INFO ================================================================================
+
+2026-12-10 18:04:48,183 INFO 
+================================================================================
+2026-12-10 18:04:48,183 INFO 测试函数：ConversationServiceBoundaryTests.test_list_sessions_drops_rows_outside_authenticated_user_prefix
+2026-12-10 18:04:48,183 INFO 测试功能：会话列表不得返回前缀不属于当前用户的记录。
+2026-12-10 18:04:48,183 INFO --------------------------------------------------------------------------------
+2026-12-10 18:04:48,186 INFO 输入：authenticated_user_id=e1ad1776-202d-4a7b-9441-a1722b6d9e68；Mapper 返回 thread_id=['e1ad1776-202d-4a7b-9441-a1722b6d9e68:owned-session', 'e3c6b7c1-9f7c-42ef-8a00-e9b8243fc7ac:private-session', 'e1ad1776-202d-4a7b-9441-a1722b6d9e68:']
+2026-12-10 18:04:48,186 INFO 输出：会话 ID=['owned-session']
+2026-12-10 18:04:48,188 INFO 测试函数结束：test_list_sessions_drops_rows_outside_authenticated_user_prefix
+2026-12-10 18:04:48,188 INFO ================================================================================
+
+2026-12-10 18:04:48,191 INFO 
+================================================================================
+2026-12-10 18:04:48,191 INFO 测试函数：ConversationServiceBoundaryTests.test_session_id_from_another_user_is_prefixed_with_authenticated_user
+2026-12-10 18:04:48,191 INFO 测试功能：伪造他人会话 ID 时，只能组合出当前用户的 thread_id。
+2026-12-10 18:04:48,191 INFO --------------------------------------------------------------------------------
+2026-12-10 18:04:48,193 INFO 输入：authenticated_user_id=58f9c0d1-f6fb-4855-98a3-e58df89fab61 forged_session_id=45f26b93-c2e1-4b44-94d0-a3ccf9923afa:832a446c-d1bb-4b96-8b9f-01b0ae18e1d5
+2026-12-10 18:04:48,194 INFO 输出：mapper.list_messages 调用=call(UUID('58f9c0d1-f6fb-4855-98a3-e58df89fab61'), '58f9c0d1-f6fb-4855-98a3-e58df89fab61:45f26b93-c2e1-4b44-94d0-a3ccf9923afa:832a446c-d1bb-4b96-8b9f-01b0ae18e1d5')；返回消息数=0
+2026-12-10 18:04:48,196 INFO 测试函数结束：test_session_id_from_another_user_is_prefixed_with_authenticated_user
+2026-12-10 18:04:48,196 INFO ================================================================================
+
+2026-12-10 18:04:48,201 INFO ========== 会话权限与边界测试结束 ==========

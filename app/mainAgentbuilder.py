@@ -1,13 +1,16 @@
 import asyncio
+import logging
 import os
-from collections.abc import AsyncIterator
-from contextlib import aclosing
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
+from contextlib import AsyncExitStack, aclosing
 from time import perf_counter
 
+from anyio import CancelScope
 from dotenv import load_dotenv
 from langchain.chat_models import init_chat_model
 from langchain.tools import tool
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolCall, ToolMessage, message_chunk_to_message
+from langchain_core.tools import BaseTool
 from langsmith import traceable
 from tavily import TavilyClient, TavilyError
 from app.Tools.Mytools import web_search
@@ -17,12 +20,24 @@ from langchain.agents import create_agent
 from deepagents.backends import StateBackend
 from deepagents.middleware import FilesystemMiddleware
 from langchain_core.utils.uuid import uuid7
-from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from deepagents.backends import StateBackend
 from deepagents.middleware import FilesystemMiddleware
 from app.Tools.Mytools import shell
-from app.Tools.memory_tools import memory_tools
-from app.request_context import AgentContext, request_id
+# 已停用 PostgreSQL 长期记忆工具。
+# from app.Tools.memory_tools import memory_tools
+from app.RAG.DataSaver import RAG_Tools
+from app.request_context import AgentContext
+from langchain.mcp import MCPAdapter
+from langchain.agents.middleware import HumanInTheLoopMiddleware, ModelCallLimitMiddleware
+from langgraph.types import Command
+from langchain_openai import ChatOpenAI
+
+
+# 环境配置与聊天模型
+
+logger = logging.getLogger(__name__)
 
 load_dotenv()
 model = init_chat_model(
@@ -30,49 +45,256 @@ model = init_chat_model(
     model_provider="openai",
     base_url=os.getenv("LLM_BASE_URL"),
     api_key=os.getenv("LLM_API_KEY"),
-    
 )
 
 
-# @tool
-# async def web_search(query: str) -> list[dict[str, object]]:
-#     """use this tool to search the web for information."""
-#     client = TavilyClient(os.getenv("TAVILY_API_KEY"))
-#     response = client.search(
-#         query=query,
-#         search_depth="advanced",
-#         include_favicon=True,
-#         include_usage=True,
-#     )
-#     return response["results"]
+# 工具列表与模型绑定
 
-
-basic_tools = [web_search, compute, shell]
-tools = [*basic_tools, *memory_tools]
+basic_tools = [web_search, compute, shell, *RAG_Tools]
+# tools = [*basic_tools, *memory_tools]
+tools = [*basic_tools]
 tools_by_name = {registered_tool.name: registered_tool for registered_tool in basic_tools}
 model_with_tools = model.bind_tools(basic_tools, parallel_tool_calls=True)
+
+
+# 回答结构与会话检查点
 
 class Answer(BaseModel):
     summary: str
     confidence: float
 
-def _build_agent(response_format: type[Answer] | None):
+
+
+
+# Agent 构建与实例
+
+def _build_agent(
+    checkpointer: BaseCheckpointSaver,
+    response_format: type[Answer] | None,
+    extra_tools: Sequence[BaseTool] = (),
+):
     return create_agent(
         model=model,
-        tools=tools,
+        tools=[*tools, *extra_tools],
         system_prompt=(
             "你是一个智能助手，能够回答用户的问题，并在必要时调用工具来获取信息或进行计算。"
-            "当用户要求记住长期偏好时，使用记忆写入工具；当问题依赖过往偏好时，使用记忆检索工具。"
+            # "当用户要求记住长期偏好时，使用记忆写入工具；当问题依赖过往偏好时，使用记忆检索工具。"
+            #"当用户的问题需要查找已导入的知识文档时，使用 Qdrant 文档检索工具。"
+            #"阅读检索工具的 status 和 guidance。执行失败时说明原因，无命中时说明本次检索范围。"
+            #"以返回正文作为结论的依据，尤其要核对人名等专有词。"
         ),
-        middleware=[FilesystemMiddleware(backend=StateBackend())],
+        middleware=[
+            FilesystemMiddleware(backend=StateBackend()), 
+            ModelCallLimitMiddleware(
+            run_limit=10,          # 单次用户提问最多允许调用模型 8 个回合
+            thread_limit=50,      # 整个 thread_id 会话累计最多允许 50 个回合（防恶意刷额度）
+            exit_behavior="end",  # 达到上限时优雅终止并输出总结（设为 "error" 则直接抛异常）
+        ),
+            HumanInTheLoopMiddleware(
+                interrupt_on={
+                "web_search" : False,
+                "compute" : False,
+                "shell" : False,
+                "rag_search": False,
+                "rag_search_by_payload": False,
+                "rag_search_by_time_range": False,
+                # "save_memory" : True,
+                # "get_memory" : False,
+                # "list_memories" : False,
+                # "search_memory" : False,
+                },
+                description_prefix="Tool execution pending approval",
+                interrupt_mode="per_call",
+            )
+        ],
         response_format=response_format,
-        checkpointer=InMemorySaver(),
+        checkpointer=checkpointer,
         context_schema=AgentContext,
     )
 
 
-agent = _build_agent(Answer)
-streaming_agent = _build_agent(None)
+def build_streaming_agent(checkpointer: BaseCheckpointSaver):
+    """用应用生命周期中的 PostgreSQL checkpointer 创建 SSE 状态查询 Agent。"""
+    return _build_agent(checkpointer, None)
+
+
+# 公开流式接口与 Agent 事件转发
+
+async def stream_chat(
+    payload: str | Command,
+    *,
+    thread_id: str,
+    user_id: str,
+    session_id: str,
+    checkpointer: BaseCheckpointSaver,
+    plain_text: bool = False,
+) -> AsyncGenerator[dict[str, object], None]:
+    paused = None
+    agent_events = _stream_chat_agent(
+        payload,
+        thread_id=thread_id,
+        user_id=user_id,
+        session_id=session_id,
+        checkpointer=checkpointer,
+        plain_text=plain_text,
+    )
+    try:
+        async with aclosing(
+            _trace_chat_events(
+                agent_events,
+                payload=payload,
+                # 普通对话和审批恢复都使用经过用户隔离的会话标识归组。
+                langsmith_extra={
+                    "metadata": {
+                        "thread_id": thread_id,
+                        "user_id": user_id,
+                        "client_session_id": session_id,
+                    }
+                },
+            )
+        ) as events:
+            try:
+                async for event in events:
+                    if event["type"] == "interrupt":
+                        paused = event
+                    else:
+                        yield event
+            finally:
+                # LangSmith 装饰器结束追踪时，不保证关闭它包装的生成器。
+                with CancelScope(shield=True):
+                    await agent_events.aclose()
+    except TavilyError:
+        yield {
+            "type": "error",
+            "data": {"message": "Tavily 搜索失败，请检查网络连接或 Tavily 配置后重试。"},
+        }
+        return
+    if paused is not None:
+        # Finish the trace before sending the terminal event that closes this SSE.
+        yield paused
+        return
+    yield {"type": "done", "data": {}}
+
+
+@traceable(name="chat_sse", process_inputs=lambda inputs: {"payload": inputs["payload"]})
+async def _trace_chat_events(
+    events: AsyncIterator[dict[str, object]],
+    *,
+    payload: str | Command,
+) -> AsyncIterator[dict[str, object]]:
+    """追踪对话输入和事件，底层 Agent 流由 stream_chat 负责关闭。"""
+    async for event in events:
+        yield event
+
+
+async def _stream_chat_agent(
+    payload: str | Command,
+    *,
+    thread_id: str,
+    user_id: str,
+    session_id: str,
+    checkpointer: BaseCheckpointSaver,
+    plain_text: bool,
+) -> AsyncGenerator[dict[str, object], None]:
+    running_tools: dict[str, tuple[str, float]] = {}
+    if isinstance(payload, Command):
+        inputs = payload
+    else:
+        inputs = {"messages": [HumanMessage(content=payload)]}
+
+    has_text = False
+    config = {
+        "configurable": {"thread_id": thread_id},
+        # 客户端 session_id 可能在用户之间重复，保留原值用于排查。
+        "metadata": {"thread_id": thread_id, "user_id": user_id, "client_session_id": session_id},
+    }
+    async with AsyncExitStack() as stack:
+        mcp_tools = []
+        try:
+            adapter = await stack.enter_async_context(MCPAdapter("https://docs.langchain.com/mcp"))
+            mcp_tools = await adapter.list_tools()
+        except (RuntimeError, OSError) as error:
+            logger.warning("LangChain Docs MCP unavailable: %s", type(error.__cause__ or error).__name__)
+
+        # Keep transport resources open for both ordinary input and resumed tools.
+        chat_agent = _build_agent(checkpointer, None if plain_text else Answer, mcp_tools)
+        run = await chat_agent.astream_events(
+            inputs,
+            config=config,
+            version="v3",
+            context=AgentContext(
+                thread_id=thread_id,
+                trace_id=thread_id,
+                user_id=user_id,
+                session_id=session_id,
+            ),
+        )
+        stream = await stack.enter_async_context(run)
+        async for event in stream:
+            method = event["method"]
+            data = event["params"].get("data")
+
+            if method == "messages":
+                message, _metadata = data
+                if isinstance(message, dict):
+                    # v3 streaming models emit protocol deltas, not AIMessage objects.
+                    message_event = message.get("event")
+                    delta = message.get("delta", {})
+                    if message_event == "content-block-delta" and delta.get("type") == "text-delta":
+                        if text := delta.get("text"):
+                            has_text = True
+                            yield {"type": "text_delta", "data": {"delta": text}}
+                    elif message_event == "content-block-finish":
+                        block = message.get("content")
+                        if isinstance(block, dict) and block.get("type") == "image":
+                            yield {"type": "content_block", "data": {"block": block}}
+                elif isinstance(message, AIMessage):
+                    for block in message.content_blocks:
+                        if block["type"] == "text" and block["text"]:
+                            has_text = True
+                            yield {"type": "text_delta", "data": {"delta": block["text"]}}
+                        elif block["type"] == "image":
+                            yield {"type": "content_block", "data": {"block": block}}
+                continue
+
+            if method != "tools":
+                continue
+
+            # These events come from actual execution, including after an approval resumes.
+            kind = data["event"]
+            call_id = data["tool_call_id"]
+            if kind == "tool-started":
+                name = data["tool_name"]
+                running_tools[call_id] = (name, perf_counter())
+                yield {"type": "tool_start", "data": {"id": call_id, "name": name}}
+            elif kind in {"tool-finished", "tool-error"}:
+                output = data.get("output")
+                name, started_at = running_tools.pop(call_id, (getattr(output, "name", None), None))
+                failed = kind == "tool-error" or (isinstance(output, ToolMessage) and output.status == "error")
+                details = {
+                    "id": call_id,
+                    "name": name,
+                    "status": "error" if failed else "completed",
+                }
+                if started_at is not None:
+                    details["duration_ms"] = round((perf_counter() - started_at) * 1000, 2)
+                has_text = False
+                yield {"type": "tool_end", "data": details}
+
+        # Drain the run before reading the final projections and closing the MCP session.
+        interrupts = await stream.interrupts()
+        output = await stream.output()
+
+    if interrupts:
+        yield {
+            "type": "interrupt",
+            "data": {"items": [{"id": item.id, "value": item.value} for item in interrupts]},
+        }
+    elif not has_text and isinstance(answer := (output or {}).get("structured_response"), Answer):
+        yield {"type": "text_delta", "data": {"delta": answer.summary}}
+
+
+# 手动工具调用循环
 
 async def _invoke_tool(index: int, call: ToolCall) -> tuple[int, ToolMessage, float]:
     started_at = perf_counter()
@@ -80,57 +302,6 @@ async def _invoke_tool(index: int, call: ToolCall) -> tuple[int, ToolMessage, fl
     duration_ms = round((perf_counter() - started_at) * 1000, 2)
     return index, result, duration_ms
 
-@traceable(name="chat_sse")
-async def _stream_chat_agent(
-    question: str, *, plain_text: bool
-) -> AsyncIterator[dict[str, object]]:
-    pending_tools: dict[str, str] = {}
-    thread_id = request_id.get() or str(uuid7())
-    has_text = False
-    chat_agent = streaming_agent if plain_text else agent
-    
-    stream = chat_agent.astream(
-        {"messages": [HumanMessage(content=question)]},
-        config={"configurable": {"thread_id": thread_id}},
-        stream_mode=["messages", "updates"],
-        version="v2",
-        context=AgentContext(
-            thread_id=thread_id,
-            trace_id=thread_id,
-            user_id=os.getenv("MEMORY_USER_ID"),
-        ),
-    )
-    async with aclosing(stream) as parts:
-        async for part in parts:
-            if part["type"] == "messages":
-                message, _metadata = part["data"]
-                if isinstance(message, AIMessage):
-                    for block in message.content_blocks:
-                        if block["type"] == "text" and block["text"]:
-                            has_text = True
-                            yield {"type": "text_delta", "data": {"delta": block["text"]}}
-                continue
-
-            for update in part["data"].values():
-                if not isinstance(update, dict):
-                    continue
-                for message in update.get("messages", []):
-                    if isinstance(message, AIMessage) and "structured_response" not in update:
-                        for call in message.tool_calls:
-                            if call_id := call["id"]:
-                                pending_tools[call_id] = call["name"]
-                                yield {"type": "tool_start", "data": {"id": call_id, "name": call["name"]}}
-                        if message.tool_calls:
-                            has_text = False
-                    elif isinstance(message, ToolMessage) and message.tool_call_id in pending_tools:
-                        call_id = message.tool_call_id
-                        name = pending_tools.pop(call_id)
-                        yield {"type": "tool_end", "data": {"id": call_id, "name": name}}
-
-                answer = update.get("structured_response")
-                if isinstance(answer, Answer) and not has_text:
-                    has_text = True
-                    yield {"type": "text_delta", "data": {"delta": answer.summary}}
 
 @traceable(name="chat_sse")
 async def _stream_chat(question: str) -> AsyncIterator[dict[str, object]]:
@@ -183,30 +354,46 @@ async def _stream_chat(question: str) -> AsyncIterator[dict[str, object]]:
     #     for block in chunk.content_blocks:
     #         if block["type"] == "text":
     #             yield {"type": "text_delta", "data": {"delta": block["text"]}}
-    
 
-async def stream_chat(
-    question: str, *, plain_text: bool = False
-) -> AsyncIterator[dict[str, object]]:
-    try:
-        async with aclosing(_stream_chat_agent(question, plain_text=plain_text)) as events:
-            async for event in events:
-                yield event
-    except TavilyError:
-        yield {
-            "type": "error",
-            "data": {"message": "Tavily 搜索失败，请检查网络连接或 Tavily 配置后重试。"},
-        }
-        return
-    yield {"type": "done", "data": {}}
-    
 
+# 旧版本网页检索示例（已注释）
+
+# @tool
+# async def web_search(query: str) -> list[dict[str, object]]:
+#     """use this tool to search the web for information."""
+#     client = TavilyClient(os.getenv("TAVILY_API_KEY"))
+#     response = client.search(
+#         query=query,
+#         search_depth="advanced",
+#         include_favicon=True,
+#         include_usage=True,
+#     )
+#     return response["results"]
+
+
+# 本地运行示例
 
 async def main() -> None:
-    async for event in stream_chat("今天英伟达5090ti价格多少?"):
-        print(event)
+    dsn = os.getenv("DATABASE_URL")
+    if not dsn:
+        raise RuntimeError("Set DATABASE_URL to the Personal_Agent PostgreSQL database.")
+    from Core.checkpointer import build_thread_id
+
+    session_id = str(uuid7())
+    user_id = "local-cli"
+    async with AsyncPostgresSaver.from_conn_string(dsn) as checkpointer:
+        await checkpointer.setup()
+        async for event in stream_chat(
+            "Explain how the PostgreSQL checkpointer works.",
+            thread_id=build_thread_id(user_id, session_id),
+            user_id=user_id,
+            session_id=session_id,
+            checkpointer=checkpointer,
+        ):
+            print(event)
 
 
 if __name__ == "__main__":
+    if os.name == "nt":
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     asyncio.run(main())
-

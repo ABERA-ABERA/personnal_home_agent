@@ -1,0 +1,84 @@
+2026-12-10 15:55:15,952 INFO ========== 用户登录测试开始 ==========
+2026-12-10 15:55:16,041 INFO 开始 tests.test_userlogin.UserLoginTests.test_banned_user_is_rejected，测试账号=test-397e14d8516d4612a5b7ed0ed285e1a5@example.test，测试密码=unit-test-password-only，用户ID=393fd4a9-2c81-4c8d-9265-2e4f6e1889a2
+2026-12-10 15:55:16,260 INFO 登录响应 HTTP 200
+2026-12-10 15:55:16,261 INFO 测试 JWT=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIzOTNmZDRhOS0yYzgxLTRjOGQtOTI2NS0yZTRmNmUxODg5YTIiLCJ1c2VybmFtZSI6Ilx1NmQ0Ylx1OGJkNVx1NzUyOFx1NjIzNyIsImV4cCI6MTc5Njg5MjkxNiwianRpIjoiZDgwYjY1OGEtNWEyMy00YmNlLTlkYmEtNmQ4YTFhNDExY2IwIn0.X4M53wO90-tyjJctkhWFHxlncPgVIULaKK4xmZjaJlU
+2026-12-10 15:55:16,262 INFO JWT 内容 sub=393fd4a9-2c81-4c8d-9265-2e4f6e1889a2 jti=d80b658a-5a23-4bce-9dba-6d8a1a411cb0 exp=1796892916
+2026-12-10 15:55:16,335 INFO 封禁账号鉴权 HTTP=403，登录 HTTP=403
+2026-12-10 15:55:16,339 INFO 清理本次生成的 Redis 键，数量=1
+2026-12-10 15:55:16,401 INFO 开始 tests.test_userlogin.UserLoginTests.test_login_stores_jwt_and_sets_request_context，测试账号=test-4e1cb370ee8a48b484e60aa7a0ebb339@example.test，测试密码=unit-test-password-only，用户ID=d956c5a9-9277-46b6-a352-c924f2c5851a
+2026-12-10 15:55:16,510 INFO 登录响应 HTTP 200
+2026-12-10 15:55:16,510 INFO 测试 JWT=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJkOTU2YzVhOS05Mjc3LTQ2YjYtYTM1Mi1jOTI0ZjJjNTg1MWEiLCJ1c2VybmFtZSI6Ilx1NmQ0Ylx1OGJkNVx1NzUyOFx1NjIzNyIsImV4cCI6MTc5Njg5MjkxNiwianRpIjoiOGRlNTZlZDItNjNiNS00YTA5LTg4ZWMtODAyMDhkYzRiNjZmIn0._hRmF296VGoWxx7zQSU6uJ9jeIiIUNnH5wOBgER1Zp4
+2026-12-10 15:55:16,510 INFO JWT 内容 sub=d956c5a9-9277-46b6-a352-c924f2c5851a jti=8de56ed2-63b5-4a09-88ec-80208dc4b66f exp=1796892916
+2026-12-10 15:55:16,518 INFO Redis key=personal_agent:user:token:d956c5a9-9277-46b6-a352-c924f2c5851a:8de56ed2-63b5-4a09-88ec-80208dc4b66f，摘要=c4a146c64248c00935b818f8a85b5483fac696c87c4a8eb772399cc2ba3ae852，TTL=7200秒
+2026-12-10 15:55:16,532 INFO 鉴权响应 HTTP 200，上下文 user_id=d956c5a9-9277-46b6-a352-c924f2c5851a
+2026-12-10 15:55:16,533 INFO 请求结束后的匿名请求上下文=None
+2026-12-10 15:55:16,538 INFO 清理本次生成的 Redis 键，数量=1
+2026-12-10 15:55:16,603 INFO 开始 tests.test_userlogin.UserLoginTests.test_redis_revocation_and_invalid_jwt，测试账号=test-cc193c87b16647828223f7659f88deff@example.test，测试密码=unit-test-password-only，用户ID=ff65a94d-3c58-4a7d-aa76-d0260ec5e86e
+2026-12-10 15:55:16,715 INFO 登录响应 HTTP 200
+2026-12-10 15:55:16,715 INFO 测试 JWT=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJmZjY1YTk0ZC0zYzU4LTRhN2QtYWE3Ni1kMDI2MGVjNWU4NmUiLCJ1c2VybmFtZSI6Ilx1NmQ0Ylx1OGJkNVx1NzUyOFx1NjIzNyIsImV4cCI6MTc5Njg5MjkxNiwianRpIjoiYmRiOGU2ZGYtMGY0MC00YjE5LWJkMjAtMDMyZmExMjEyNTc1In0.p6fK3FDlhn_F2WjXPyj6Ll3cke1aEsCq_XWacJc0snk
+2026-12-10 15:55:16,715 INFO JWT 内容 sub=ff65a94d-3c58-4a7d-aa76-d0260ec5e86e jti=bdb8e6df-0f40-4b19-bd20-032fa1212575 exp=1796892916
+2026-12-10 15:55:16,732 INFO Redis 键删除后 HTTP=401，上下文=None
+2026-12-10 15:55:16,738 INFO 无效 JWT HTTP=401
+2026-12-10 15:55:16,743 INFO 清理本次生成的 Redis 键，数量=1
+2026-12-10 15:55:16,808 INFO 开始 tests.test_userlogin.UserLoginTests.test_wrong_password_and_unknown_account，测试账号=test-4ee960ef87594831967ce58937191934@example.test，测试密码=unit-test-password-only，用户ID=af046e9b-901e-4771-882e-be051a79942c
+2026-12-10 15:55:16,869 INFO 失败登录账号=test-4ee960ef87594831967ce58937191934@example.test 测试密码=wrong-test-password HTTP=400
+2026-12-10 15:55:16,879 INFO 失败登录账号=missing@example.test 测试密码=unit-test-password-only HTTP=400
+2026-12-10 15:55:16,894 INFO ========== 用户登录测试结束 ==========
+2026-12-10 15:57:52,089 INFO ========== 用户登录测试开始 ==========
+2026-12-10 15:57:52,089 INFO 
+========================================================================
+2026-12-10 15:57:52,089 INFO 测试函数：UserLoginTests.test_banned_user_is_rejected
+2026-12-10 15:57:52,089 INFO 测试功能：账号被封禁后不能登录，已有令牌也不能访问。
+2026-12-10 15:57:52,089 INFO ------------------------------------------------------------------------
+2026-12-10 15:57:52,134 INFO 测试账号=test-0a50d86f591d4b5a94cbf9b8cb197cae@example.test，测试密码=unit-test-password-only，用户ID=5ca18982-c0f1-4c50-9a4b-7b4b9dcbd823
+2026-12-10 15:57:52,276 INFO 登录响应 HTTP 200
+2026-12-10 15:57:52,276 INFO 测试 JWT=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI1Y2ExODk4Mi1jMGYxLTRjNTAtOWE0Yi03YjRiOWRjYmQ4MjMiLCJ1c2VybmFtZSI6Ilx1NmQ0Ylx1OGJkNVx1NzUyOFx1NjIzNyIsImV4cCI6MTc5Njg5MzA3MiwianRpIjoiYjJkMThiOWQtOTA0OC00YWVlLWJkOTEtNGNlNjliZjQ4YjNlIn0.6ldI29Ci08wbPtYphnwTy5bOccFM6sZy9hiiEVHwd2c
+2026-12-10 15:57:52,276 INFO JWT 内容 sub=5ca18982-c0f1-4c50-9a4b-7b4b9dcbd823 jti=b2d18b9d-9048-4aee-bd91-4ce69bf48b3e exp=1796893072
+2026-12-10 15:57:52,355 INFO 封禁账号鉴权 HTTP=403，登录 HTTP=403
+2026-12-10 15:57:52,362 INFO 清理本次生成的 Redis 键，数量=1
+2026-12-10 15:57:52,380 INFO 测试函数结束：test_banned_user_is_rejected
+2026-12-10 15:57:52,380 INFO ========================================================================
+
+2026-12-10 15:57:52,390 INFO 
+========================================================================
+2026-12-10 15:57:52,390 INFO 测试函数：UserLoginTests.test_login_stores_jwt_and_sets_request_context
+2026-12-10 15:57:52,390 INFO 测试功能：登录后验证 JWT、Redis 摘要、TTL 和鉴权上下文。
+2026-12-10 15:57:52,390 INFO ------------------------------------------------------------------------
+2026-12-10 15:57:52,436 INFO 测试账号=test-c3b8c084bc3541d4aa0307e3dd5f05a7@example.test，测试密码=unit-test-password-only，用户ID=8f5ec78e-306c-4a2a-b262-810cfb6a5843
+2026-12-10 15:57:52,557 INFO 登录响应 HTTP 200
+2026-12-10 15:57:52,562 INFO 测试 JWT=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI4ZjVlYzc4ZS0zMDZjLTRhMmEtYjI2Mi04MTBjZmI2YTU4NDMiLCJ1c2VybmFtZSI6Ilx1NmQ0Ylx1OGJkNVx1NzUyOFx1NjIzNyIsImV4cCI6MTc5Njg5MzA3MiwianRpIjoiMzQ3MWYxMjAtNTNkOS00MjI3LWIxMDEtNjAxMWVjZDBlODQ2In0.2dfQpZczf33qNrvwnAhrkgSeiRzEDmUFA5fAH_tht3Q
+2026-12-10 15:57:52,562 INFO JWT 内容 sub=8f5ec78e-306c-4a2a-b262-810cfb6a5843 jti=3471f120-53d9-4227-b101-6011ecd0e846 exp=1796893072
+2026-12-10 15:57:52,571 INFO Redis key=personal_agent:user:token:8f5ec78e-306c-4a2a-b262-810cfb6a5843:3471f120-53d9-4227-b101-6011ecd0e846，摘要=83bbae7275747d5bea4dbc2c366a5a2d5e9222679ed2823ec5204067bedeb7fb，TTL=7200秒
+2026-12-10 15:57:52,589 INFO 鉴权响应 HTTP 200，上下文 user_id=8f5ec78e-306c-4a2a-b262-810cfb6a5843
+2026-12-10 15:57:52,589 INFO 请求结束后的匿名请求上下文=None
+2026-12-10 15:57:52,597 INFO 清理本次生成的 Redis 键，数量=1
+2026-12-10 15:57:52,605 INFO 测试函数结束：test_login_stores_jwt_and_sets_request_context
+2026-12-10 15:57:52,605 INFO ========================================================================
+
+2026-12-10 15:57:52,627 INFO 
+========================================================================
+2026-12-10 15:57:52,627 INFO 测试函数：UserLoginTests.test_redis_revocation_and_invalid_jwt
+2026-12-10 15:57:52,627 INFO 测试功能：令牌被删除或内容非法时，保护接口拒绝请求。
+2026-12-10 15:57:52,627 INFO ------------------------------------------------------------------------
+2026-12-10 15:57:52,672 INFO 测试账号=test-d0bb67b9da9846628fb6e7a1d1ed7da6@example.test，测试密码=unit-test-password-only，用户ID=150e3350-1fa1-4eec-8529-875fe7dc27d3
+2026-12-10 15:57:52,800 INFO 登录响应 HTTP 200
+2026-12-10 15:57:52,800 INFO 测试 JWT=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxNTBlMzM1MC0xZmExLTRlZWMtODUyOS04NzVmZTdkYzI3ZDMiLCJ1c2VybmFtZSI6Ilx1NmQ0Ylx1OGJkNVx1NzUyOFx1NjIzNyIsImV4cCI6MTc5Njg5MzA3MiwianRpIjoiZjNjZGRhNmItZDhiNy00ZjcyLTkxNTQtOTFjNjNmNjRiNjgxIn0.Tyl2RXWUQ_NZBBXLbkbezJRzhlyAvkgOrI5T0puXlSg
+2026-12-10 15:57:52,800 INFO JWT 内容 sub=150e3350-1fa1-4eec-8529-875fe7dc27d3 jti=f3cdda6b-d8b7-4f72-9154-91c63f64b681 exp=1796893072
+2026-12-10 15:57:52,823 INFO Redis 键删除后 HTTP=401，上下文=None
+2026-12-10 15:57:52,831 INFO 无效 JWT HTTP=401
+2026-12-10 15:57:52,836 INFO 清理本次生成的 Redis 键，数量=1
+2026-12-10 15:57:52,850 INFO 测试函数结束：test_redis_revocation_and_invalid_jwt
+2026-12-10 15:57:52,850 INFO ========================================================================
+
+2026-12-10 15:57:52,862 INFO 
+========================================================================
+2026-12-10 15:57:52,862 INFO 测试函数：UserLoginTests.test_wrong_password_and_unknown_account
+2026-12-10 15:57:52,862 INFO 测试功能：错误密码或不存在的账号均无法登录。
+2026-12-10 15:57:52,863 INFO ------------------------------------------------------------------------
+2026-12-10 15:57:52,906 INFO 测试账号=test-65ceb1a5da4b446b973b2e1fb3d3de2e@example.test，测试密码=unit-test-password-only，用户ID=9562f081-e57e-4fad-a37e-424fe8048228
+2026-12-10 15:57:52,980 INFO 失败登录账号=test-65ceb1a5da4b446b973b2e1fb3d3de2e@example.test 测试密码=wrong-test-password HTTP=400
+2026-12-10 15:57:52,997 INFO 失败登录账号=missing@example.test 测试密码=unit-test-password-only HTTP=400
+2026-12-10 15:57:53,005 INFO 测试函数结束：test_wrong_password_and_unknown_account
+2026-12-10 15:57:53,005 INFO ========================================================================
+
+2026-12-10 15:57:53,014 INFO ========== 用户登录测试结束 ==========

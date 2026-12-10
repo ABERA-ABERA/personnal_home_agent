@@ -10,6 +10,7 @@ const props = defineProps<{
   runSummary: StreamRunSummary | null
   messages: BaseMessage[]
   toolCalls: AssembledToolCall[]
+  interrupt?: { id?: string; value?: unknown }
   isLoading: boolean
   threadId: string | null
 }>()
@@ -30,6 +31,23 @@ interface DisplayLogItem {
   dataPreview: string
 }
 
+function safeJsonStringify(value: unknown, space?: number): string {
+  return JSON.stringify(
+    value,
+    (key, val) => {
+      if (
+        typeof val === 'string' &&
+        (key === 'base64' || key === 'data' || val.startsWith('data:image/')) &&
+        val.length > 160
+      ) {
+        return `[image data omitted: ${val.length} chars]`
+      }
+      return val
+    },
+    space,
+  )
+}
+
 const displayEvents = computed<DisplayLogItem[]>(() => {
   if (!mergeTextDeltas.value) {
     return props.rawEvents.map((item) => ({
@@ -38,7 +56,7 @@ const displayEvents = computed<DisplayLogItem[]>(() => {
       event: item.event,
       elapsedMs: item.elapsedMs,
       mergedCount: 1,
-      dataPreview: JSON.stringify(item.data),
+      dataPreview: safeJsonStringify(item.data),
     }))
   }
 
@@ -60,7 +78,7 @@ const displayEvents = computed<DisplayLogItem[]>(() => {
           : ''
       prev.mergedCount += 1
       prev.elapsedMs = item.elapsedMs
-      prev.dataPreview = JSON.stringify({
+      prev.dataPreview = safeJsonStringify({
         delta: `${prevObj.delta ?? ''}${currDelta}`,
       })
       continue
@@ -72,14 +90,14 @@ const displayEvents = computed<DisplayLogItem[]>(() => {
       event: item.event,
       elapsedMs: item.elapsedMs,
       mergedCount: 1,
-      dataPreview: JSON.stringify(item.data),
+      dataPreview: safeJsonStringify(item.data),
     })
   }
   return grouped
 })
 
 const langchainStateSnapshot = computed(() => {
-  return JSON.stringify(
+  return safeJsonStringify(
     {
       threadId: props.threadId,
       isLoading: props.isLoading,
@@ -89,6 +107,12 @@ const langchainStateSnapshot = computed(() => {
         class: msg.constructor?.name ?? msg.getType(),
         type: msg.getType(),
         content: msg.content,
+        ...('usage_metadata' in msg && msg.usage_metadata
+          ? { usage_metadata: msg.usage_metadata }
+          : {}),
+        ...(msg.additional_kwargs?.conversation_message
+          ? { conversation_message: msg.additional_kwargs.conversation_message }
+          : {}),
         ...('tool_calls' in msg && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0
           ? { tool_calls: msg.tool_calls }
           : {}),
@@ -101,8 +125,8 @@ const langchainStateSnapshot = computed(() => {
         input: tc.input,
         output: tc.output,
       })),
+      interrupt: props.interrupt ?? null,
     },
-    null,
     2,
   )
 })
@@ -150,12 +174,19 @@ const langchainStateSnapshot = computed(() => {
         <span class="summary-label">请求地址</span>
         <code class="summary-url">{{ runSummary.requestUrl }}</code>
       </div>
+      <div class="summary-row">
+        <span class="summary-label">Authorization 请求头</span>
+        <code class="summary-auth" :class="{ missing: !runSummary.authHeader }">
+          {{ runSummary.authHeader || '未携带 Token' }}
+        </code>
+      </div>
       <div class="summary-metrics">
         <span class="metric-pill" :class="`state-${runSummary.status}`">
           {{ runSummary.status }}
         </span>
         <span class="metric-text">事件 {{ runSummary.eventCount }}</span>
         <span class="metric-text">文本块 {{ runSummary.textChunkCount }}</span>
+        <span v-if="runSummary.imageCount > 0" class="metric-text">图片 {{ runSummary.imageCount }}</span>
         <span class="metric-text">工具 {{ runSummary.toolCallCount }}</span>
       </div>
     </div>
@@ -170,7 +201,7 @@ const langchainStateSnapshot = computed(() => {
     <div v-if="activeTab === 'sse'" class="inspector-scroll">
       <div v-if="displayEvents.length === 0" class="empty-inspector">
         <Code2 :size="24" />
-        <p>发送一条消息后，这里会实时打印 FastAPI <code>/chat/stream</code> 返回的每一帧 SSE 事件（<code>text_delta</code>、<code>tool_start</code>、<code>tool_end</code>、<code>done</code>）。</p>
+        <p>发送一条消息后，这里会实时打印 FastAPI <code>/chat/stream</code> 返回的每一帧 SSE 事件（<code>text_delta</code>、<code>content_block</code>、<code>tool_start</code>、<code>tool_end</code>、<code>done</code>）。</p>
       </div>
 
       <div v-else class="event-list">
@@ -310,6 +341,17 @@ const langchainStateSnapshot = computed(() => {
   word-break: break-all;
 }
 
+.summary-auth {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: #86efac;
+  word-break: break-all;
+}
+
+.summary-auth.missing {
+  color: #fca5a5;
+}
+
 .summary-metrics {
   display: flex;
   align-items: center;
@@ -336,6 +378,11 @@ const langchainStateSnapshot = computed(() => {
 .metric-pill.state-completed {
   background: rgba(22, 163, 74, 0.25);
   color: #86efac;
+}
+
+.metric-pill.state-interrupted {
+  background: rgba(245, 158, 11, 0.25);
+  color: #fcd34d;
 }
 
 .metric-pill.state-error {
@@ -410,8 +457,22 @@ const langchainStateSnapshot = computed(() => {
   border-left: 3px solid #3b82f6;
 }
 
+.event-item.evt-content_block {
+  border-left: 3px solid #06b6d4;
+}
+
 .event-item.evt-done {
   border-left: 3px solid #a855f7;
+}
+
+.event-item.evt-interrupted,
+.event-item.evt-interrupt {
+  border-left: 3px solid #f97316;
+}
+
+.event-item.evt-message_meta,
+.event-item.evt-usage {
+  border-left: 3px solid #10b981;
 }
 
 .event-item.evt-error {
