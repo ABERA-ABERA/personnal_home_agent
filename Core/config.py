@@ -37,11 +37,16 @@ class LLMConfig(BaseModel):
     model: str = "gpt-4o"
     temperature: float = 0.0
 
+
+class RabbitMQConfig(BaseModel):
+    url: str = Field(default="amqp://127.0.0.1:5672/", repr=False)
+
 # 2. 定义根配置类
 class Settings(BaseSettings):
     app: AppConfig = AppConfig()
     database: DatabaseConfig
     redis: RedisConfig = RedisConfig()
+    rabbitmq: RabbitMQConfig = RabbitMQConfig()
     llm: LLMConfig
 
     # 配置加载规则：指定 YAML 文件路径，允许环境变量覆盖（如 DATABASE__URL）

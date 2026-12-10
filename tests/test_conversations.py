@@ -1,22 +1,34 @@
-"""会话查询权限与边界条件单元测试。"""
+"""会话查询、置顶、改名及软删除的权限与边界测试。"""
 
+import hashlib
 import unittest
-from datetime import datetime, timezone
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 import logging
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
-from uuid import uuid4
+from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import UUID, uuid4
 
+import jwt
 from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.orm import Session
 
+from Core import security
+from Controller.agentController import router as agent_router
 from Controller.conversationController import router
+from Core.property.redis_properties import user_token_key
 from Core.redis import get_redis
 from Core.security import get_current_user
-from Mapper.ConversationMessageMapper import ConversationMessageMapper
+from Domain.Entity.ConversationMessage import ConversationMessage
+from Domain.Entity.ConversationSession import ConversationSession
+from Mapper.ConversationMessageMapper import ConversationDeletedError, ConversationMessageMapper
 from Mapper.UserMapper import get_user_mapper
+from Service.AgentService import AgentService
+from Service.AgentChatQueue import AgentChatQueue
 from Service.ConversationService import ConversationService
 from Service.ConversationService import get_conversation_service
 
@@ -49,7 +61,7 @@ class LoggedIsolatedAsyncioTestCase(unittest.IsolatedAsyncioTestCase):
     """按函数分段记录测试功能、输入和输出。"""
 
     def setUp(self) -> None:
-        LOGGER.info("\n%s", "=" * 80)
+        LOGGER.info("%s", "=" * 80)
         LOGGER.info("测试函数：%s.%s", type(self).__name__, self._testMethodName)
         LOGGER.info("测试功能：%s", self.shortDescription() or "未填写说明")
         LOGGER.info("%s", "-" * 80)
@@ -121,6 +133,7 @@ class ConversationServiceBoundaryTests(LoggedIsolatedAsyncioTestCase):
                     "title": "自己的对话",
                     "created_at": now,
                     "updated_at": now,
+                    "is_pinned": False,
                 },
                 {
                     "thread_id": f"{other_user_id}:private-session",
@@ -172,10 +185,11 @@ class ConversationMapperScopeTests(LoggedIsolatedAsyncioTestCase):
         compiled = statement.compile(dialect=postgresql.dialect())
         sql_text = str(compiled)
         LOGGER.info("输入：user_id=%s thread_id=%s", authenticated_user_id, expected_thread_id)
-        LOGGER.info("输出 SQL：%s", sql_text)
+        LOGGER.info("输出 SQL：%s", " ".join(sql_text.split()))
         LOGGER.info("输出 SQL bind 参数：%s；返回消息数=%d", compiled.params, len(rows))
         self.assertIn("user_id", sql_text)
         self.assertIn("thread_id", sql_text)
+        self.assertIn("is_deleted IS false", sql_text)
         self.assertIn(authenticated_user_id, compiled.params.values())
         self.assertIn(expected_thread_id, compiled.params.values())
 
@@ -193,9 +207,11 @@ class ConversationMapperScopeTests(LoggedIsolatedAsyncioTestCase):
         statement = db.execute.await_args.args[0]
         compiled = statement.compile(dialect=postgresql.dialect())
         LOGGER.info("输入：authenticated_user_id=%s", authenticated_user_id)
-        LOGGER.info("输出 SQL：%s", compiled)
+        LOGGER.info("输出 SQL：%s", " ".join(str(compiled).split()))
         LOGGER.info("输出 SQL bind 参数：%s；返回会话数=%d", compiled.params, len(rows))
         self.assertIn("user_id", str(compiled))
+        self.assertIn("t_agent_session", str(compiled))
+        self.assertNotIn("t_chat_message", str(compiled))
         self.assertIn(authenticated_user_id, compiled.params.values())
 
 
@@ -302,6 +318,313 @@ class ConversationControllerAuthTests(LoggedIsolatedAsyncioTestCase):
 
         LOGGER.info("输入：GET /conversations，无 Authorization 头；输出：HTTP %s body=%s", response.status_code, response.text)
         self.assertEqual(response.status_code, 401, response.text)
+
+
+class _AsyncTestSession:
+    """用同步的内存 SQLite 会话实现测试所需的 AsyncSession 接口。"""
+
+    def __init__(self, engine):
+        self.session = Session(engine)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        self.session.close()
+
+    @asynccontextmanager
+    async def begin(self):
+        with self.session.begin():
+            yield
+
+    async def execute(self, statement):
+        return self.session.execute(statement)
+
+    async def scalar(self, statement):
+        return self.session.scalar(statement)
+
+    async def get(self, entity, identity):
+        return self.session.get(entity, identity)
+
+    def add(self, row):
+        if isinstance(row, ConversationMessage) and row.session_seq is None:
+            latest = self.session.scalar(select(func.max(ConversationMessage.session_seq)).where(
+                ConversationMessage.user_id == row.user_id,
+                ConversationMessage.thread_id == row.thread_id,
+            ))
+            row.session_seq = (latest or 0) + 1
+        self.session.add(row)
+
+    async def flush(self):
+        self.session.flush()
+
+
+class ConversationMutationTests(LoggedIsolatedAsyncioTestCase):
+    """用真实路由、JWT 校验、Service 和 Mapper 验证会话变更。"""
+
+    async def asyncSetUp(self):
+        self.owner = uuid4()
+        self.other_user = uuid4()
+        self.engine = create_engine("sqlite://")
+        self.addCleanup(self.engine.dispose)
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("PRAGMA foreign_keys = ON")
+            connection.exec_driver_sql("ATTACH DATABASE ':memory:' AS public")
+            # PostgreSQL 专有的字段类型和消息序号触发器在本单元测试中由简化 DDL 代替。
+            connection.exec_driver_sql("""
+                CREATE TABLE public.t_agent_session (
+                    user_id UUID NOT NULL, thread_id VARCHAR(255) NOT NULL,
+                    first_user_question TEXT, title VARCHAR(80),
+                    is_pinned BOOLEAN NOT NULL DEFAULT FALSE,
+                    is_deleted BOOLEAN NOT NULL DEFAULT FALSE,
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    PRIMARY KEY (user_id, thread_id)
+                )
+            """)
+            connection.exec_driver_sql("""
+                CREATE TABLE public.t_chat_message (
+                    id UUID PRIMARY KEY DEFAULT (lower(hex(randomblob(16)))),
+                    user_id UUID NOT NULL, thread_id VARCHAR(255) NOT NULL,
+                    role SMALLINT NOT NULL, session_seq BIGINT NOT NULL,
+                    content TEXT NOT NULL, price NUMERIC, usage JSON, cache_hit BOOLEAN,
+                    is_deleted BOOLEAN NOT NULL DEFAULT FALSE,
+                    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE (user_id, thread_id, session_seq),
+                    FOREIGN KEY (user_id, thread_id) REFERENCES t_agent_session (user_id, thread_id)
+                )
+            """)
+            sqlite_connection = connection.connection.driver_connection
+            sqlite_connection.create_function("hashtextextended", 2, lambda key, seed: 0)
+            sqlite_connection.create_function("pg_advisory_xact_lock", 1, lambda key: None)
+
+        self.app = FastAPI()
+        self.app.include_router(router)
+        self.app.include_router(agent_router)
+        self.app.state.db_sessionmaker = lambda: _AsyncTestSession(self.engine)
+        self.streaming_agent = SimpleNamespace(aget_state=AsyncMock())
+        self.session_lock = SimpleNamespace(acquire=AsyncMock(return_value=True), release=AsyncMock())
+        with patch("app.mainAgentbuilder.build_streaming_agent", return_value=self.streaming_agent):
+            self.app.state.agent_service = AgentService(
+                checkpointer=None,
+                session_factory=self.app.state.db_sessionmaker,
+                redis=SimpleNamespace(client=SimpleNamespace(lock=lambda *args, **kwargs: self.session_lock)),
+            )
+        self.app.state.agent_chat_queue = AgentChatQueue(
+            self.app.state.agent_service, SimpleNamespace(get=AsyncMock(return_value=str(uuid4()))), AsyncMock(),
+            stream_reader=SimpleNamespace(),
+        )
+
+        jwt_settings = SimpleNamespace(jwt="conversation-unit-test-key-only-32", ALGORITHM="HS256",
+                                       ACCESS_TOKEN_EXPIRE_MINUTES=5)
+        self.enterContext(patch.object(security, "settings", SimpleNamespace(app=jwt_settings)))
+        users = {user: SimpleNamespace(id=user, nickname="测试用户", is_banned=False)
+                 for user in (self.owner, self.other_user)}
+        digests = {}
+        self.authorization = {}
+        for user in users:
+            token = security.create_access_token(user, "fixture-user")
+            claims = jwt.decode(token, jwt_settings.jwt, algorithms=[jwt_settings.ALGORITHM])
+            digests[user_token_key(user, UUID(claims["jti"]))] = hashlib.sha256(token.encode()).hexdigest()
+            self.authorization[user] = {"Authorization": f"Bearer {token}"}
+        self.app.dependency_overrides[get_user_mapper] = lambda: SimpleNamespace(get_by_id=AsyncMock(side_effect=users.get))
+        self.app.dependency_overrides[get_redis] = lambda: SimpleNamespace(get=AsyncMock(side_effect=digests.get))
+        self.client = await self.enterAsyncContext(AsyncClient(transport=ASGITransport(app=self.app), base_url="http://test"))
+
+        base = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        with Session(self.engine) as db, db.begin():
+            for user, session_id, minute in (
+                (self.owner, "first", 1),
+                (self.owner, "second", 2),
+                (self.owner, "newest", 3),
+                (self.other_user, "first", 4),
+                (self.other_user, "private", 5),
+            ):
+                thread_id = f"{user}:{session_id}"
+                db.add(ConversationSession(
+                    user_id=user, thread_id=thread_id, first_user_question=f"{session_id} message 1",
+                    title=f"{session_id} message 1", created_at=base + timedelta(minutes=minute, seconds=1),
+                    updated_at=base + timedelta(minutes=minute, seconds=2),
+                ))
+                db.flush()
+                for seq in (1, 2):
+                    db.add(ConversationMessage(
+                        id=uuid4(), user_id=user, thread_id=thread_id,
+                        role=seq - 1, session_seq=seq, content=f"{session_id} message {seq}",
+                        created_at=base + timedelta(minutes=minute, seconds=seq),
+                    ))
+
+    async def _request(self, method, path, *, user=None, **kwargs):
+        response = await self.client.request(
+            method, path, headers=kwargs.pop("headers", self.authorization.get(user, {})), **kwargs,
+        )
+        # 记录模拟用户、参数和响应，不输出 Authorization 头。
+        LOGGER.info("输入：%s %s user=%s params=%s json=%s", method, path, user,
+                    kwargs.get("params"), kwargs.get("json"))
+        LOGGER.info("输出：HTTP %s body=%s", response.status_code, response.text)
+        return response
+
+    async def _pin(self, session_id, value, *, user, **kwargs):
+        return await self._request("PATCH", f"/conversations/{session_id}/pin",
+                                   user=user, json={"is_pinned": value}, **kwargs)
+
+    async def _sessions(self, user):
+        response = await self._request("GET", "/conversations", user=user)
+        self.assertEqual(response.status_code, 200, response.text)
+        return [(item["session_id"], item["is_pinned"]) for item in response.json()]
+
+    async def test_multiple_pins_can_be_set_and_removed_independently(self):
+        """多个会话可同时置顶，组内按更新时间排序，重复置顶与取消置顶不会影响其他会话。"""
+        self.assertEqual(await self._sessions(self.owner), [("newest", False), ("second", False), ("first", False)])
+        for session_id, value in (("first", True), ("second", True), ("first", True)):
+            reply = await self._pin(session_id, value, user=self.owner)
+            self.assertEqual((reply.status_code, reply.content), (204, b""))
+        self.assertEqual(await self._sessions(self.owner), [("second", True), ("first", True), ("newest", False)])
+        self.assertEqual((await self._pin("first", False, user=self.owner)).status_code, 204)
+        self.assertEqual(await self._sessions(self.owner), [("second", True), ("newest", False), ("first", False)])
+        self.assertEqual(await self._sessions(self.other_user), [("private", False), ("first", False)])
+
+    async def test_new_message_only_updates_session_timestamp(self):
+        """消息追加后刷新会话更新时间；置顶状态只出现在会话列表。"""
+        self.assertEqual((await self._pin("first", True, user=self.owner)).status_code, 204)
+        async with _AsyncTestSession(self.engine) as db, db.begin():
+            message = await ConversationMessageMapper(db).create(
+                user_id=self.owner, thread_id=f"{self.owner}:first", role=0, content="继续提问",
+            )
+            LOGGER.info("写入新消息：序号=%s created_at=%s", message.session_seq, message.created_at)
+            created_at = message.created_at
+        response = await self._request("GET", "/conversations/first/messages", user=self.owner)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.json()), 3)
+        self.assertTrue(all("is_pinned" not in item for item in response.json()))
+        self.assertIn(("first", True), await self._sessions(self.owner))
+        with Session(self.engine) as db:
+            summary = db.get(ConversationSession, (self.owner, f"{self.owner}:first"))
+            LOGGER.info("会话摘要：updated_at=%s is_pinned=%s", summary.updated_at, summary.is_pinned)
+            self.assertEqual(summary.updated_at, created_at)
+
+    async def test_first_user_question_is_copied_once_and_rename_changes_only_title(self):
+        """首次写入保存完整首问，改名与后续提问均不覆盖首问。"""
+        thread_id = f"{self.owner}:new-thread"
+        first_question = "  首问原文 " + "长" * 90 + "  "
+        async with _AsyncTestSession(self.engine) as db, db.begin():
+            await ConversationMessageMapper(db).create(
+                user_id=self.owner, thread_id=thread_id, role=0, content=first_question,
+            )
+        reply = await self._request("GET", "/conversations", user=self.owner)
+        titles = {entry["session_id"]: entry["title"] for entry in reply.json()}
+        self.assertEqual(titles["new-thread"], first_question.strip()[:80])
+        reply = await self._request("PATCH", "/conversations/new-thread/title",
+                                    user=self.owner, json={"title": "  用户新标题  "})
+        self.assertEqual((reply.status_code, reply.content), (204, b""))
+        async with _AsyncTestSession(self.engine) as db, db.begin():
+            await ConversationMessageMapper(db).create(
+                user_id=self.owner, thread_id=thread_id, role=0, content="另一条问题",
+            )
+        reply = await self._request("GET", "/conversations", user=self.owner)
+        titles = {entry["session_id"]: entry["title"] for entry in reply.json()}
+        self.assertEqual(titles["new-thread"], "用户新标题")
+        with Session(self.engine) as db:
+            summary = db.get(ConversationSession, (self.owner, thread_id))
+            LOGGER.info("会话摘要：first_user_question=%r title=%r", summary.first_user_question, summary.title)
+            self.assertEqual(summary.first_user_question, first_question)
+
+    async def test_rename_validates_title_and_conversation_owner(self):
+        """非法标题、伪造用户 ID 和试图改他人会话都被拒绝。"""
+        path = "/conversations/first/title"
+        for payload in ({}, {"title": "  "}, {"title": "长" * 81}, {"title": "名称\0末尾"},
+                        {"title": "新标题", "user_id": str(self.other_user)}):
+            reply = await self._request("PATCH", path, user=self.owner, json=payload)
+            self.assertEqual(reply.status_code, 422, reply.text)
+        for session_id in ("private", f"{self.other_user}:private"):
+            reply = await self._request("PATCH", f"/conversations/{session_id}/title", user=self.owner,
+                                        params={"user_id": str(self.other_user)}, json={"title": "不应改名"})
+            self.assertEqual((reply.status_code, reply.json()), (404, {"detail": "会话不存在"}))
+        reply = await self._request("PATCH", path, json={"title": "匿名改名"})
+        self.assertEqual(reply.status_code, 401)
+        reply = await self._request("PATCH", path, user=self.owner, params={"user_id": str(self.other_user)},
+                                    json={"title": "属于我的标题"})
+        self.assertEqual(reply.status_code, 204)
+        reply = await self._request("GET", "/conversations", user=self.other_user)
+        self.assertEqual({entry["session_id"]: entry["title"] for entry in reply.json()}["first"], "first message 1")
+
+    async def test_soft_delete_hides_history_and_prevents_reactivation(self):
+        """删除后隐藏会话及历史，保留数据库行，并拒绝重复变更、继续聊天和恢复审批。"""
+        self.assertEqual((await self._pin("first", True, user=self.owner)).status_code, 204)
+        reply = await self._request("DELETE", "/conversations/first", user=self.owner)
+        self.assertEqual((reply.status_code, reply.content), (204, b""))
+        self.assertEqual(await self._sessions(self.owner), [("newest", False), ("second", False)])
+        reply = await self._request("GET", "/conversations/first/messages", user=self.owner)
+        self.assertEqual((reply.status_code, reply.json()), (200, []))
+        self.assertEqual((await self._request("DELETE", "/conversations/first", user=self.owner)).status_code, 404)
+        self.assertEqual((await self._pin("first", True, user=self.owner)).status_code, 404)
+        rename = await self._request("PATCH", "/conversations/first/title", user=self.owner, json={"title": "已删除"})
+        self.assertEqual(rename.status_code, 404)
+        same_id = await self._request("GET", "/conversations/first/messages", user=self.other_user)
+        self.assertEqual(len(same_id.json()), 2)
+
+        thread_id = f"{self.owner}:first"
+        with Session(self.engine) as db:
+            rows = db.scalars(select(ConversationMessage).where(ConversationMessage.thread_id == thread_id)).all()
+            summary = db.get(ConversationSession, (self.owner, thread_id))
+            flags = [row.is_deleted for row in rows]
+            LOGGER.info("软删除结果：thread_id=%s；会话 is_deleted=%s is_pinned=%s；消息 is_deleted=%s",
+                        thread_id, summary.is_deleted, summary.is_pinned, flags)
+            self.assertTrue(summary.is_deleted)
+            self.assertFalse(summary.is_pinned)
+            self.assertEqual(flags, [True, True])
+        async with _AsyncTestSession(self.engine) as db:
+            with self.assertRaises(ConversationDeletedError):
+                await ConversationMessageMapper(db).create(
+                    user_id=self.owner, thread_id=thread_id, role=1, content="不应写入的回复",
+                )
+        for method, path, params in (
+            ("GET", "/chat/stream/first", {"params": {"question": "继续"}}),
+            ("POST", "/chat/stream/first/resume", {"json": {"interrupt_id": "pending", "decision": "approve"}}),
+        ):
+            reply = await self._request(method, path, user=self.owner, **params)
+            self.assertEqual(reply.status_code, 404, reply.text)
+        self.streaming_agent.aget_state.assert_not_awaited()
+        self.assertEqual(self.session_lock.release.await_count, 1)
+
+    async def test_foreign_session_and_user_id_cannot_change_another_users_conversation(self):
+        """他人会话、拼接的 thread_id 和伪造的 user_id 都无法越权修改会话。"""
+        for session_id in ("private", f"{self.other_user}:private", "missing"):
+            with self.subTest(session_id=session_id):
+                params = {"user_id": str(self.other_user)}
+                pinned = await self._pin(session_id, True, user=self.owner, params=params)
+                deleted = await self._request("DELETE", f"/conversations/{session_id}", user=self.owner, params=params)
+                for reply in (pinned, deleted):
+                    self.assertEqual((reply.status_code, reply.json()), (404, {"detail": "会话不存在"}))
+        self.assertEqual(await self._sessions(self.other_user), [("private", False), ("first", False)])
+
+        # 两个用户有同名会话时，伪造查询参数仍然只影响 JWT 所属用户的会话。
+        reply = await self._pin("first", True, user=self.owner, params={"user_id": str(self.other_user)})
+        self.assertEqual(reply.status_code, 204)
+        self.assertIn(("first", True), await self._sessions(self.owner))
+        self.assertIn(("first", False), await self._sessions(self.other_user))
+
+    async def test_mutations_require_a_valid_bearer_token(self):
+        """缺少 JWT 或 JWT 无效时返回 401，原会话不被更改。"""
+        for headers in ({}, {"Authorization": "Bearer invalid-test-token"}):
+            pin = await self._request("PATCH", "/conversations/first/pin", headers=headers, json={"is_pinned": True})
+            delete = await self._request("DELETE", "/conversations/first", headers=headers)
+            self.assertEqual((pin.status_code, delete.status_code), (401, 401))
+        self.assertIn(("first", False), await self._sessions(self.owner))
+
+    async def test_invalid_pin_payload_and_session_ids_are_rejected(self):
+        """拒绝非布尔值、额外 user_id 请求字段，以及空白或超长的会话 ID。"""
+        for payload in ({}, {"is_pinned": "true"}, {"is_pinned": 1},
+                        {"is_pinned": True, "user_id": str(self.other_user)}):
+            pin = await self._request("PATCH", "/conversations/first/pin", user=self.owner, json=payload)
+            self.assertEqual(pin.status_code, 422, pin.text)
+        for session_id in ("%20", "session%00", "x" * (255 - len(str(self.owner)))):
+            pin = await self._pin(session_id, True, user=self.owner)
+            delete = await self._request("DELETE", f"/conversations/{session_id}", user=self.owner)
+            self.assertEqual((pin.status_code, delete.status_code), (422, 422))
+        max_length = 255 - len(str(self.owner)) - 1
+        self.assertEqual((await self._pin("x" * max_length, True, user=self.owner)).status_code, 404)
+        self.assertIn(("first", False), await self._sessions(self.owner))
 
 
 if __name__ == "__main__":

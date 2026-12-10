@@ -127,3 +127,58 @@ export async function fetchConversationMessages(
   }
   return data as ConversationMessageRecord[]
 }
+
+export async function setConversationPinned(
+  sessionId: string,
+  isPinned: boolean,
+  token: string,
+): Promise<void> {
+  const response = await fetch(`/conversations/${encodeURIComponent(sessionId)}/pin`, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ is_pinned: Boolean(isPinned) }),
+  })
+  if (!response.ok) {
+    const detail = await parseFastApiError(response, isPinned ? '置顶会话失败' : '取消置顶失败')
+    throw createApiError(detail, response.status)
+  }
+}
+
+export async function deleteConversation(sessionId: string, token: string): Promise<void> {
+  const response = await fetch(`/conversations/${encodeURIComponent(sessionId)}`, {
+    method: 'DELETE',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  })
+  if (!response.ok) {
+    const detail = await parseFastApiError(response, '删除会话失败')
+    throw createApiError(detail, response.status)
+  }
+}
+
+export async function renameConversation(
+  sessionId: string,
+  title: string,
+  token: string,
+): Promise<void> {
+  const trimmed = title.replace(/\0/g, '').trim()
+  if (!trimmed) {
+    throw createApiError('会话名称不能为空', 422)
+  }
+  const response = await fetch(`/conversations/${encodeURIComponent(sessionId)}/title`, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ title: trimmed }),
+  })
+  if (!response.ok) {
+    const detail = await parseFastApiError(response, '修改会话名称失败')
+    throw createApiError(detail, response.status)
+  }
+}

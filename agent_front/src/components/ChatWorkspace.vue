@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
-import { HumanMessage } from '@langchain/core/messages'
-import { provideStream, useMessages, useStream, useToolCalls } from '@langchain/vue'
+import { HumanMessage, type BaseMessage } from '@langchain/core/messages'
+import { STREAM_CONTROLLER, provideStream, useMessages, useStream, useToolCalls } from '@langchain/vue'
 import {
   AlertTriangle,
   Check,
@@ -12,9 +12,10 @@ import {
   EyeOff,
   KeyRound,
   LogOut,
+  MessageSquare,
   PanelRightClose,
   PanelRightOpen,
-  Pin,
+  Plus,
   RotateCcw,
   Send,
   Sparkles,
@@ -37,30 +38,21 @@ import type { RawSseLogItem, StreamRunSummary } from '../types/stream'
 
 const { session, currentUser, token, validateSession, updateToken, logout } = useAuth()
 
-const userScope = currentUser.value?.id ?? 'guest'
-const ACTIVE_CONV_STORAGE_KEY = `agent_front_active_conv_v1_${userScope}`
-
 function createConversationItem(indexHint = 1): ConversationItem {
   return {
     id: crypto.randomUUID(),
     title: `新对话 ${indexHint}`,
     createdAt: Date.now(),
     isDraft: true,
-  }
-}
-
-function loadSavedActiveConversationId(): string | null {
-  try {
-    return localStorage.getItem(ACTIVE_CONV_STORAGE_KEY)
-  } catch {
-    return null
+    isPinned: false,
   }
 }
 
 const conversations = ref<ConversationItem[]>([])
 const endpointUrl = ref('/chat/stream')
-// 先用临时 ID 初始化 useStream，登录后的会话 ID 从服务端加载。
-const threadId = ref<string>(`pending-${crypto.randomUUID()}`)
+// 首次进入页面时仿照微信默认不选中任何会话，待用户点击后再加载。
+const threadId = ref<string | null>(null)
+const busyConversationId = ref<string | null>(null)
 const questionInput = ref('')
 const isLoadingConversations = ref(true)
 const conversationLoadError = ref<string | null>(null)
@@ -71,24 +63,135 @@ const copiedToken = ref(false)
 const rawEventsByThread = ref<Record<string, RawSseLogItem[]>>({})
 const runSummaryByThread = ref<Record<string, StreamRunSummary>>({})
 const messageMetaById = ref<Record<string, ConversationMessageMeta>>({})
-const onlyPinned = ref(false)
 const showDeleted = ref(false)
 const chatScrollRef = ref<HTMLElement | null>(null)
 
-watch(token, (next) => {
-  editableToken.value = next ?? ''
-})
+const INFLIGHT_TTL_MS = 10 * 60 * 1000
 
-function persistConversations(): void {
+interface InflightTaskRecord {
+  question: string
+  lastEventId: string | null
+  startedAt: number
+}
+
+function getInflightStorageKey(): string {
+  return `agent_front_inflight_tasks_v1_${currentUser.value?.id ?? 'guest'}`
+}
+
+function pruneExpiredInflightTasks(
+  tasks: Record<string, InflightTaskRecord>,
+): Record<string, InflightTaskRecord> {
+  const now = Date.now()
+  const active: Record<string, InflightTaskRecord> = {}
+  for (const [sid, rec] of Object.entries(tasks)) {
+    if (
+      rec &&
+      typeof rec.question === 'string' &&
+      typeof rec.startedAt === 'number' &&
+      now - rec.startedAt < INFLIGHT_TTL_MS
+    ) {
+      active[sid] = {
+        question: rec.question,
+        lastEventId: typeof rec.lastEventId === 'string' && rec.lastEventId ? rec.lastEventId : null,
+        startedAt: rec.startedAt,
+      }
+    }
+  }
+  return active
+}
+
+function persistInflightTasks(tasks: Record<string, InflightTaskRecord>): void {
   try {
-    localStorage.setItem(ACTIVE_CONV_STORAGE_KEY, threadId.value)
+    if (typeof sessionStorage === 'undefined') return
+    if (Object.keys(tasks).length === 0) {
+      sessionStorage.removeItem(getInflightStorageKey())
+      return
+    }
+    sessionStorage.setItem(getInflightStorageKey(), JSON.stringify(tasks))
   } catch {
     // ignore storage errors
   }
 }
 
-const rawEvents = computed(() => rawEventsByThread.value[threadId.value] ?? [])
-const runSummary = computed(() => runSummaryByThread.value[threadId.value] ?? null)
+function loadInflightTasks(): Record<string, InflightTaskRecord> {
+  try {
+    if (typeof sessionStorage === 'undefined') return {}
+    const raw = sessionStorage.getItem(getInflightStorageKey())
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as Record<string, InflightTaskRecord>
+    if (!parsed || typeof parsed !== 'object') return {}
+    return pruneExpiredInflightTasks(parsed)
+  } catch {
+    return {}
+  }
+}
+
+const inflightTasksByThread = ref<Record<string, InflightTaskRecord>>(loadInflightTasks())
+
+function saveInflightTask(
+  sessionId: string,
+  question: string,
+  startedAt: number,
+  lastEventId?: string | null,
+): void {
+  const prev = inflightTasksByThread.value[sessionId]
+  const next = {
+    ...pruneExpiredInflightTasks(inflightTasksByThread.value),
+    [sessionId]: {
+      question,
+      lastEventId: lastEventId !== undefined ? lastEventId : (prev?.lastEventId ?? null),
+      startedAt,
+    },
+  }
+  inflightTasksByThread.value = next
+  persistInflightTasks(next)
+}
+
+function clearInflightTask(sessionId: string): void {
+  if (!(sessionId in inflightTasksByThread.value)) return
+  const next = { ...inflightTasksByThread.value }
+  delete next[sessionId]
+  inflightTasksByThread.value = next
+  persistInflightTasks(next)
+}
+
+function clearAllInflightTasks(): void {
+  inflightTasksByThread.value = {}
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem(getInflightStorageKey())
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function extractMessageText(msg: BaseMessage): string {
+  const content = msg.content
+  if (typeof content === 'string') return content.trim()
+  if (Array.isArray(content)) {
+    return content
+      .map((block) => {
+        if (typeof block === 'string') return block
+        if (block && typeof block === 'object' && 'type' in block && block.type === 'text') {
+          return typeof (block as { text?: unknown }).text === 'string'
+            ? (block as { text: string }).text
+            : ''
+        }
+        return ''
+      })
+      .join('')
+      .trim()
+  }
+  return ''
+}
+
+watch(token, (next) => {
+  editableToken.value = next ?? ''
+})
+
+const rawEvents = computed(() => (threadId.value ? rawEventsByThread.value[threadId.value] ?? [] : []))
+const runSummary = computed(() => (threadId.value ? runSummaryByThread.value[threadId.value] ?? null : null))
 
 const quickPrompts = [
   '今天英伟达5090ti价格多少?',
@@ -110,13 +213,45 @@ const transport = new FastApiSseTransport({
   },
   onRunUpdate: (summary) => {
     runSummaryByThread.value[summary.threadId] = summary
+    if (
+      summary.mode === 'queued_chat' &&
+      summary.queued &&
+      (summary.status === 'streaming' || summary.status === 'reconnecting')
+    ) {
+      saveInflightTask(
+        summary.threadId,
+        summary.question,
+        summary.startedAt ?? Date.now(),
+        summary.lastEventId ?? null,
+      )
+      const target = conversations.value.find((c) => c.id === summary.threadId)
+      if (target?.isDraft) {
+        target.isDraft = false
+        target.updatedAt = Date.now()
+        void refreshServerConversations({ silent: true })
+      }
+      return
+    }
     if (summary.status === 'completed') {
+      clearInflightTask(summary.threadId)
       const target = conversations.value.find((c) => c.id === summary.threadId)
       if (target) {
         target.isDraft = false
         target.updatedAt = Date.now()
       }
       void refreshServerConversations({ silent: true })
+      if (summary.needsHistorySync && summary.threadId === threadId.value && !isLoadingConversations.value) {
+        void syncActiveConversationSilently(summary.threadId)
+      }
+    } else if (summary.status === 'interrupted') {
+      clearInflightTask(summary.threadId)
+    } else if (summary.status === 'error') {
+      if (summary.httpStatus === 404 || (!summary.queued && !summary.isReconnect && summary.httpStatus)) {
+        clearInflightTask(summary.threadId)
+      }
+      if (summary.httpStatus === 404) {
+        void refreshServerConversations({ silent: true })
+      }
     }
   },
   onMessageMeta: (messageId, meta) => {
@@ -124,19 +259,18 @@ const transport = new FastApiSseTransport({
     messageMetaById.value[messageId] = prev
       ? {
           ...meta,
-          is_pinned: prev.is_pinned || meta.is_pinned,
           is_deleted: prev.is_deleted || meta.is_deleted,
         }
       : meta
   },
 })
 
-transport.setThreadId(threadId.value)
-
 const stream = useStream({
   transport,
-  threadId,
+  threadId: null,
 })
+stream.client.threads.getHistory = (async () => []) as typeof stream.client.threads.getHistory
+stream.client.runs.cancel = (async () => {}) as typeof stream.client.runs.cancel
 
 provideStream(stream)
 
@@ -145,22 +279,71 @@ const toolCalls = useToolCalls(stream)
 const isLoading = stream.isLoading
 const activeInterrupt = stream.interrupt
 
-async function selectAndLoadConversation(sessionId: string): Promise<void> {
-  // 先填充适配器缓存，再切换 threadId 触发 useStream 的 getState hydration。
-  await transport.loadConversationHistory(sessionId)
-  if (threadId.value === sessionId) {
-    // 加载失败后的重试需要让 useStream 重新触发一次状态读取。
-    const refreshId = `refresh-${crypto.randomUUID()}`
-    transport.setThreadId(refreshId)
-    threadId.value = refreshId
-    await nextTick()
+async function activateConversationThread(
+  sessionId: string,
+  options?: { forceReset?: boolean },
+): Promise<void> {
+  const controller = stream[STREAM_CONTROLLER]
+  if (options?.forceReset && stream.threadId.value === sessionId) {
+    await controller.hydrate(null)
   }
   transport.setThreadId(sessionId)
   threadId.value = sessionId
+  await controller.hydrate(sessionId)
+}
+
+async function deactivateConversationThread(): Promise<void> {
+  const controller = stream[STREAM_CONTROLLER]
+  threadId.value = null
+  showDeleted.value = false
+  await controller.hydrate(null)
+}
+
+async function selectAndLoadConversation(sessionId: string): Promise<InflightTaskRecord | null> {
+  await transport.loadConversationHistory(sessionId)
+  await activateConversationThread(sessionId, { forceReset: true })
   conversationLoadError.value = null
-  persistConversations()
-  await nextTick()
-  await stream.hydrationPromise.value
+  const lastMsg = displayMessages.value[displayMessages.value.length - 1]
+  if (lastMsg?.getType() === 'ai') {
+    clearInflightTask(sessionId)
+    return null
+  }
+  const inflight = pruneExpiredInflightTasks(inflightTasksByThread.value)[sessionId]
+  if (inflight && lastMsg?.getType() === 'human' && extractMessageText(lastMsg) === inflight.question.trim()) {
+    return inflight
+  }
+  return null
+}
+
+async function syncActiveConversationSilently(sessionId: string): Promise<void> {
+  try {
+    await transport.loadConversationHistory(sessionId)
+    if (threadId.value === sessionId && !isLoading.value) {
+      await activateConversationThread(sessionId, { forceReset: true })
+      const lastMsg = displayMessages.value[displayMessages.value.length - 1]
+      if (lastMsg?.getType() === 'ai') {
+        clearInflightTask(sessionId)
+      }
+    }
+  } catch {
+    // Ignore silent sync errors; user can manually refresh if needed.
+  }
+}
+
+function sortConversations(items: ConversationItem[]): ConversationItem[] {
+  const rank = (item: ConversationItem): number => {
+    if (item.isDraft) return 0
+    if (item.isPinned) return 1
+    return 2
+  }
+  return [...items].sort((a, b) => {
+    const rankDiff = rank(a) - rank(b)
+    if (rankDiff !== 0) return rankDiff
+    const tsA = a.isDraft ? a.createdAt : (a.updatedAt ?? a.createdAt)
+    const tsB = b.isDraft ? b.createdAt : (b.updatedAt ?? b.createdAt)
+    if (tsB !== tsA) return tsB - tsA
+    return a.id.localeCompare(b.id)
+  })
 }
 
 function mergeServerAndDraftConversations(
@@ -176,6 +359,7 @@ function mergeServerAndDraftConversations(
     createdAt: Date.parse(item.created_at) || Date.now(),
     updatedAt: Date.parse(item.updated_at) || Date.now(),
     isDraft: false,
+    isPinned: Boolean(item.is_pinned),
   }))
   return [...remainingDrafts, ...serverItems]
 }
@@ -192,7 +376,11 @@ async function refreshServerConversations(options?: {
   try {
     const serverSessions = await transport.listConversations()
     conversations.value = mergeServerAndDraftConversations(serverSessions)
-    if (options?.reloadActiveMessages) {
+    if (threadId.value && !conversations.value.some((c) => c.id === threadId.value)) {
+      await deactivateConversationThread()
+      return
+    }
+    if (options?.reloadActiveMessages && threadId.value) {
       const active = conversations.value.find((c) => c.id === threadId.value)
       if (active && !active.isDraft) {
         await selectAndLoadConversation(active.id)
@@ -210,8 +398,8 @@ async function refreshServerConversations(options?: {
 }
 
 async function handleRefreshConversations(): Promise<void> {
-  if (isLoading.value || isLoadingConversations.value) return
-  await refreshServerConversations({ reloadActiveMessages: true })
+  if (isLoading.value || isLoadingConversations.value || busyConversationId.value) return
+  await refreshServerConversations({ reloadActiveMessages: Boolean(threadId.value) })
 }
 
 async function initializeConversations(): Promise<void> {
@@ -221,33 +409,10 @@ async function initializeConversations(): Promise<void> {
 
     const serverSessions = await transport.listConversations()
     conversations.value = mergeServerAndDraftConversations(serverSessions)
-
-    if (conversations.value.length === 0) {
-      // 新用户尚无落库会话，首条提问发送时再创建数据库记录。
-      const fresh = createConversationItem(1)
-      conversations.value = [fresh]
-      transport.setThreadId(fresh.id)
-      threadId.value = fresh.id
-      persistConversations()
-      return
-    }
-
-    const savedId = loadSavedActiveConversationId()
-    const selected = conversations.value.find((item) => item.id === savedId) ?? conversations.value[0]
-    try {
-      await selectAndLoadConversation(selected.id)
-    } catch (error) {
-      conversationLoadError.value = error instanceof Error ? error.message : String(error)
-      // 保留服务端会话列表和选中项，用户之后可以再次点击重试。
-      transport.setThreadId(selected.id)
-      threadId.value = selected.id
-    }
+    threadId.value = null
   } catch (error) {
     conversationLoadError.value = error instanceof Error ? error.message : String(error)
-    const fresh = createConversationItem(1)
-    conversations.value = [fresh]
-    transport.setThreadId(fresh.id)
-    threadId.value = fresh.id
+    threadId.value = null
   } finally {
     isLoadingConversations.value = false
   }
@@ -284,12 +449,11 @@ function getResolvedMeta(msgId: string | undefined, role: 0 | 1): ConversationMe
     id: msgId || 'pending',
     user_id: uid,
     role,
-    thread_id: uid ? `${uid}:${threadId.value}` : threadId.value,
+    thread_id: uid ? `${uid}:${threadId.value ?? ''}` : (threadId.value ?? ''),
     session_seq: 0,
     price: null,
     usage: null,
     cache_hit: null,
-    is_pinned: false,
     is_deleted: false,
     created_at: new Date().toISOString(),
   }
@@ -297,7 +461,6 @@ function getResolvedMeta(msgId: string | undefined, role: 0 | 1): ConversationMe
 
 const chatStats = computed(() => {
   let activeCount = 0
-  let pinnedCount = 0
   let deletedCount = 0
   let totalTokens = 0
   let totalPrice = 0
@@ -310,7 +473,6 @@ const chatStats = computed(() => {
       continue
     }
     activeCount += 1
-    if (meta.is_pinned) pinnedCount += 1
     if (meta.usage) {
       const t =
         typeof meta.usage.total_tokens === 'number'
@@ -323,7 +485,6 @@ const chatStats = computed(() => {
 
   return {
     activeCount,
-    pinnedCount,
     deletedCount,
     totalTokens,
     totalPriceText: totalPrice > 0 ? formatMessagePrice(totalPrice) : null,
@@ -335,7 +496,6 @@ const filteredMessages = computed(() =>
     const role = msg.getType() === 'human' ? 0 : 1
     const meta = getResolvedMeta(msg.id, role)
     if (!showDeleted.value && meta.is_deleted) return false
-    if (onlyPinned.value && !meta.is_pinned) return false
     return true
   }),
 )
@@ -344,13 +504,16 @@ const statusBadgeText = computed(() => {
   if (activeError.value) return '请求异常'
   if (isLoadingConversations.value) return '正在加载会话'
   if (activeInterrupt.value && !isLoading.value) return '等待人工审批'
+  if (runSummary.value?.status === 'reconnecting') return '游标自动重连中'
   if (hasRunningTool.value) return '正在调用工具'
   if (isLoading.value) return '流式响应中'
+  if (!threadId.value) return '未选择会话'
   return '就绪'
 })
 
 const statusBadgeClass = computed(() => {
   if (activeError.value) return 'badge-error'
+  if (runSummary.value?.status === 'reconnecting') return 'badge-tool'
   if (activeInterrupt.value && !isLoading.value) return 'badge-tool'
   if (hasRunningTool.value) return 'badge-tool'
   if (isLoading.value) return 'badge-streaming'
@@ -375,7 +538,17 @@ watch(
 
 async function handleSend(customPrompt?: string): Promise<void> {
   const text = (customPrompt ?? questionInput.value).trim()
-  if (!text || isLoading.value || isLoadingConversations.value) return
+  if (!text || isLoading.value || isLoadingConversations.value || busyConversationId.value) return
+  if (text.includes('\0')) {
+    conversationLoadError.value = '问题不能包含空字符'
+    return
+  }
+
+  if (!threadId.value) {
+    if (!customPrompt) return
+    await handleCreateConversation()
+  }
+  if (!threadId.value) return
 
   if (!customPrompt) {
     questionInput.value = ''
@@ -387,7 +560,6 @@ async function handleSend(customPrompt?: string): Promise<void> {
     if (currentConv.title.startsWith('新对话')) {
       currentConv.title = text.length > 22 ? `${text.slice(0, 22)}…` : text
     }
-    persistConversations()
   }
 
   await stream.submit({
@@ -400,9 +572,28 @@ async function handleSend(customPrompt?: string): Promise<void> {
   })
 }
 
+async function handleSyncCurrentConversation(): Promise<void> {
+  const current = threadId.value
+  if (!current || isLoading.value || isLoadingConversations.value || busyConversationId.value) return
+  isLoadingConversations.value = true
+  conversationLoadError.value = null
+  try {
+    await selectAndLoadConversation(current)
+  } catch (error) {
+    conversationLoadError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    isLoadingConversations.value = false
+  }
+}
+
 async function handleStop(): Promise<void> {
+  const isQueuedChat = runSummary.value?.mode === 'queued_chat'
   transport.abortActiveRun()
-  await stream.stop()
+  if (isQueuedChat) {
+    await stream.disconnect()
+  } else {
+    await stream.stop()
+  }
 }
 
 async function handleRespond(decision: 'approve' | 'reject'): Promise<void> {
@@ -411,76 +602,133 @@ async function handleRespond(decision: 'approve' | 'reject'): Promise<void> {
 }
 
 async function handleSelectConversation(id: string): Promise<void> {
-  if (isLoading.value || isLoadingConversations.value) return
+  if (isLoading.value || isLoadingConversations.value || busyConversationId.value) return
   if (id === threadId.value && !conversationLoadError.value) return
-  onlyPinned.value = false
   showDeleted.value = false
 
   const target = conversations.value.find((item) => item.id === id)
   if (target?.isDraft) {
-    transport.setThreadId(id)
-    threadId.value = id
+    await activateConversationThread(id)
     conversationLoadError.value = null
-    persistConversations()
     return
   }
 
   isLoadingConversations.value = true
   conversationLoadError.value = null
+  let autoResumeTask: InflightTaskRecord | null = null
   try {
-    await selectAndLoadConversation(id)
+    autoResumeTask = await selectAndLoadConversation(id)
   } catch (error) {
     conversationLoadError.value = error instanceof Error ? error.message : String(error)
   } finally {
     isLoadingConversations.value = false
   }
+
+  if (
+    autoResumeTask &&
+    threadId.value === id &&
+    transport.prepareAutoResume(id, {
+      question: autoResumeTask.question,
+      lastEventId: autoResumeTask.lastEventId,
+      syncHistoryOnComplete: Boolean(autoResumeTask.lastEventId),
+    })
+  ) {
+    void stream.submit(null)
+  }
 }
 
-function handleCreateConversation(): void {
-  if (isLoading.value || isLoadingConversations.value) return
+async function handleCreateConversation(): Promise<void> {
+  if (isLoading.value || isLoadingConversations.value || busyConversationId.value) return
+  showDeleted.value = false
   const next = createConversationItem(conversations.value.length + 1)
   conversations.value.unshift(next)
-  transport.setThreadId(next.id)
-  threadId.value = next.id
+  await activateConversationThread(next.id)
   conversationLoadError.value = null
-  persistConversations()
 }
 
-function handleRemoveConversation(id: string): void {
-  if (isLoading.value || isLoadingConversations.value) return
-  transport.resetConversation(id)
-  delete rawEventsByThread.value[id]
-  delete runSummaryByThread.value[id]
+async function handleTogglePinConversation(id: string): Promise<void> {
+  if (isLoading.value || isLoadingConversations.value || busyConversationId.value) return
+  const target = conversations.value.find((c) => c.id === id)
+  if (!target || target.isDraft) return
 
-  const remaining = conversations.value.filter((c) => c.id !== id)
-  if (remaining.length === 0) {
-    const fresh = createConversationItem(1)
-    conversations.value = [fresh]
-    transport.setThreadId(fresh.id)
-    threadId.value = fresh.id
-  } else {
-    conversations.value = remaining
-    if (threadId.value === id) {
-      void handleSelectConversation(remaining[0].id)
+  const nextPinned = !Boolean(target.isPinned)
+  busyConversationId.value = id
+  conversationLoadError.value = null
+  try {
+    await transport.setConversationPinned(id, nextPinned)
+    target.isPinned = nextPinned
+    conversations.value = sortConversations(conversations.value)
+    void refreshServerConversations({ silent: true })
+  } catch (error) {
+    conversationLoadError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    busyConversationId.value = null
+  }
+}
+
+async function handleRenameConversation(id: string, nextTitle: string): Promise<void> {
+  if (isLoading.value || isLoadingConversations.value || busyConversationId.value) return
+  const trimmed = nextTitle.replace(/\0/g, '').trim().slice(0, 80)
+  if (!trimmed) return
+  const target = conversations.value.find((c) => c.id === id)
+  if (!target || target.isDraft || target.title === trimmed) return
+
+  busyConversationId.value = id
+  conversationLoadError.value = null
+  try {
+    await transport.renameConversation(id, trimmed)
+    target.title = trimmed
+    void refreshServerConversations({ silent: true })
+  } catch (error) {
+    conversationLoadError.value = error instanceof Error ? error.message : String(error)
+  } finally {
+    busyConversationId.value = null
+  }
+}
+
+async function handleRemoveConversation(id: string): Promise<void> {
+  if (isLoading.value || isLoadingConversations.value || busyConversationId.value) return
+  const target = conversations.value.find((c) => c.id === id)
+  if (!target) return
+
+  if (!target.isDraft) {
+    busyConversationId.value = id
+    conversationLoadError.value = null
+    try {
+      await transport.deleteConversation(id)
+    } catch (error) {
+      if ((error as { status?: number }).status !== 404) {
+        conversationLoadError.value = error instanceof Error ? error.message : String(error)
+        return
+      }
+    } finally {
+      busyConversationId.value = null
     }
   }
-  persistConversations()
+
+  transport.resetConversation(id)
+  clearInflightTask(id)
+  delete rawEventsByThread.value[id]
+  delete runSummaryByThread.value[id]
+  conversations.value = conversations.value.filter((c) => c.id !== id)
+
+  if (threadId.value === id) {
+    await deactivateConversationThread()
+  }
 }
 
-function handleClearCurrentChat(): void {
-  if (isLoading.value || isLoadingConversations.value) return
-  transport.resetConversation(threadId.value)
-  rawEventsByThread.value[threadId.value] = []
-  delete runSummaryByThread.value[threadId.value]
+async function handleClearCurrentChat(): Promise<void> {
+  if (!threadId.value || isLoading.value || isLoadingConversations.value || busyConversationId.value) return
   const current = threadId.value
-  threadId.value = ''
-  void nextTick(() => {
-    transport.setThreadId(current)
-    threadId.value = current
-  })
+  transport.resetConversation(current)
+  clearInflightTask(current)
+  rawEventsByThread.value[current] = []
+  delete runSummaryByThread.value[current]
+  await activateConversationThread(current, { forceReset: true })
 }
 
 function handleClearLogs(): void {
+  if (!threadId.value) return
   rawEventsByThread.value[threadId.value] = []
 }
 
@@ -505,12 +753,14 @@ async function handleCopyToken(): Promise<void> {
 
 async function handleSessionExpired(detail?: string): Promise<void> {
   transport.abortActiveRun()
+  clearAllInflightTasks()
   await transport.close()
   logout(detail || '登录已过期或 Token 无效，请重新登录')
 }
 
 async function handleLogout(): Promise<void> {
   transport.abortActiveRun()
+  clearAllInflightTasks()
   await transport.close()
   logout()
 }
@@ -520,16 +770,6 @@ const formattedExpiry = computed(() => {
   if (!exp) return '未知'
   return new Date(exp).toLocaleString('zh-CN', { hour12: false })
 })
-
-function handleTogglePin(messageId: string): void {
-  const msg = displayMessages.value.find((m) => m.id === messageId)
-  const role = msg?.getType() === 'human' ? 0 : 1
-  const existing = getResolvedMeta(messageId, role)
-  messageMetaById.value[messageId] = {
-    ...existing,
-    is_pinned: !existing.is_pinned,
-  }
-}
 
 function handleToggleDelete(messageId: string): void {
   const msg = displayMessages.value.find((m) => m.id === messageId)
@@ -576,9 +816,10 @@ function handleKeydown(e: KeyboardEvent): void {
           />
         </label>
 
-        <span class="session-pill" :title="`会话唯一标识 (streamid): ${threadId}`">
-          会话 {{ threadId?.slice(0, 8) }}
+        <span v-if="threadId" class="session-pill" :title="`会话唯一标识 (streamid): ${threadId}`">
+          会话 {{ threadId.slice(0, 8) }}
         </span>
+        <span v-else class="session-pill muted">未选择会话</span>
 
         <span class="status-badge" :class="statusBadgeClass">
           <span class="status-dot" />
@@ -633,7 +874,7 @@ function handleKeydown(e: KeyboardEvent): void {
           type="button"
           class="header-btn"
           title="清空当前对话展示（保留固定会话 ID）"
-          :disabled="isLoading || isLoadingConversations"
+          :disabled="!threadId || isLoading || isLoadingConversations || Boolean(busyConversationId)"
           @click="handleClearCurrentChat"
         >
           <RotateCcw :size="14" />
@@ -668,17 +909,20 @@ function handleKeydown(e: KeyboardEvent): void {
         class="sidebar-pane"
         :conversations="conversations"
         :active-id="threadId"
-        :disabled="isLoading || isLoadingConversations"
+        :disabled="isLoading || isLoadingConversations || Boolean(busyConversationId)"
         :loading="isLoadingConversations"
         :error="conversationLoadError"
+        :busy-id="busyConversationId"
         @select="handleSelectConversation"
         @create="handleCreateConversation"
         @remove="handleRemoveConversation"
+        @toggle-pin="handleTogglePinConversation"
+        @rename="handleRenameConversation"
         @refresh="handleRefreshConversations"
       />
 
       <section class="chat-pane">
-        <div v-if="displayMessages.length > 0" class="chat-subbar">
+        <div v-if="threadId && displayMessages.length > 0" class="chat-subbar">
           <div class="subbar-stats">
             <span class="subbar-chip">消息 {{ chatStats.activeCount }}</span>
             <span v-if="chatStats.totalTokens > 0" class="subbar-chip">
@@ -692,15 +936,6 @@ function handleKeydown(e: KeyboardEvent): void {
           </div>
 
           <div class="subbar-filters">
-            <button
-              type="button"
-              class="filter-pill"
-              :class="{ active: onlyPinned }"
-              @click="onlyPinned = !onlyPinned"
-            >
-              <Pin :size="12" />
-              <span>只看置顶 ({{ chatStats.pinnedCount }})</span>
-            </button>
             <button
               v-if="chatStats.deletedCount > 0 || showDeleted"
               type="button"
@@ -716,7 +951,42 @@ function handleKeydown(e: KeyboardEvent): void {
         </div>
 
         <div ref="chatScrollRef" class="chat-scroll">
-          <div v-if="isLoadingConversations && displayMessages.length === 0" class="empty-state">
+          <div v-if="!threadId" class="empty-state">
+            <div class="empty-card wechat-unselected-card">
+              <div class="empty-icon">
+                <MessageSquare :size="26" />
+              </div>
+              <h2>请选择一个会话</h2>
+              <p>
+                从左侧会话列表点击任意历史对话即可拉取聊天记录；也可以点击下方按钮发起一个全新对话。
+              </p>
+
+              <button
+                type="button"
+                class="start-chat-btn"
+                :disabled="isLoadingConversations || Boolean(busyConversationId)"
+                @click="handleCreateConversation"
+              >
+                <Plus :size="15" />
+                <span>新建对话</span>
+              </button>
+
+              <div class="quick-prompts">
+                <button
+                  v-for="prompt in quickPrompts"
+                  :key="prompt"
+                  type="button"
+                  class="prompt-chip"
+                  :disabled="isLoadingConversations || Boolean(busyConversationId)"
+                  @click="handleSend(prompt)"
+                >
+                  {{ prompt }}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div v-else-if="isLoadingConversations && displayMessages.length === 0" class="empty-state">
             <div class="empty-card loading-card">
               <span class="loading-history-spinner" />
               <p>正在加载会话与历史消息...</p>
@@ -751,7 +1021,7 @@ function handleKeydown(e: KeyboardEvent): void {
 
           <div v-else class="messages-container">
             <div v-if="filteredMessages.length === 0" class="empty-filter-hint">
-              当前筛选条件下暂无消息（可取消“只看置顶”或开启“显示已删除”查看）
+              当前筛选条件下暂无消息（可开启“显示已删除”查看）
             </div>
 
             <MessageItem
@@ -766,7 +1036,6 @@ function handleKeydown(e: KeyboardEvent): void {
                 idx === filteredMessages.length - 1 &&
                 msg.getType() === 'ai'
               "
-              @toggle-pin="handleTogglePin"
               @toggle-delete="handleToggleDelete"
             />
 
@@ -776,7 +1045,30 @@ function handleKeydown(e: KeyboardEvent): void {
               class="pending-ai-row"
             >
               <span class="pending-spinner" />
-              <span>已连接 SSE，等待模型首包输出...</span>
+              <span v-if="runSummary?.mode === 'queued_chat'">
+                {{ runSummary.queued ? '任务已落库入队，等待后台 Agent 输出...' : '正在提交问题到任务队列...' }}
+              </span>
+              <span v-else-if="runSummary?.mode === 'approval_resume'">
+                已连接审批恢复 SSE，等待模型输出...
+              </span>
+              <span v-else>已连接 SSE，等待模型首包输出...</span>
+              <span
+                v-if="runSummary?.keepaliveCount"
+                class="keepalive-pill"
+                title="后端每 15 秒发送一次 : keepalive 保活注释"
+              >
+                保活心跳 {{ runSummary.keepaliveCount }}
+              </span>
+            </div>
+
+            <div
+              v-if="isLoading && runSummary?.status === 'reconnecting'"
+              class="pending-ai-row reconnecting-row"
+            >
+              <span class="pending-spinner" />
+              <span>
+                SSE 连接中断，正在通过游标自动续传（第 {{ runSummary.reconnectAttempt ?? 1 }} 次）...
+              </span>
             </div>
 
             <InterruptApprovalCard
@@ -790,10 +1082,24 @@ function handleKeydown(e: KeyboardEvent): void {
 
         <div v-if="activeError" class="error-banner">
           <AlertTriangle :size="16" />
-          <span>请求失败：{{ activeError }}（请确认 FastAPI 已在 <code>127.0.0.1:8000</code> 启动）</span>
+          <span class="error-banner-text">
+            请求失败：{{ activeError }}
+            <template v-if="!runSummary?.httpStatus && !runSummary?.queued">
+              （请确认 FastAPI 已在 <code>127.0.0.1:8000</code> 启动）
+            </template>
+          </span>
+          <button
+            v-if="threadId && runSummary?.httpStatus === 409"
+            type="button"
+            class="banner-action-btn error-sync-btn"
+            :disabled="isLoading || isLoadingConversations"
+            @click="handleSyncCurrentConversation"
+          >
+            同步历史记录
+          </button>
         </div>
 
-        <footer class="composer-wrap">
+        <footer v-if="threadId" class="composer-wrap">
           <div class="composer-box">
             <textarea
               v-model="questionInput"
@@ -808,10 +1114,15 @@ function handleKeydown(e: KeyboardEvent): void {
                 v-if="isLoading"
                 type="button"
                 class="action-btn stop-btn"
+                :title="
+                  runSummary?.mode === 'queued_chat'
+                    ? '仅断开当前 SSE 连接，后台 Agent 任务仍会继续完成并落库'
+                    : '中断当前审批恢复流'
+                "
                 @click="handleStop"
               >
                 <Square :size="14" />
-                <span>停止</span>
+                <span>{{ runSummary?.mode === 'queued_chat' ? '断开监听' : '停止' }}</span>
               </button>
               <button
                 v-else
@@ -947,6 +1258,10 @@ function handleKeydown(e: KeyboardEvent): void {
   border: 1px solid var(--border-subtle);
   color: var(--text-secondary);
   white-space: nowrap;
+}
+
+.session-pill.muted {
+  color: var(--text-muted);
 }
 
 .status-badge {
@@ -1323,6 +1638,38 @@ function handleKeydown(e: KeyboardEvent): void {
   color: var(--brand-primary);
 }
 
+.wechat-unselected-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.start-chat-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 18px;
+  margin-bottom: 18px;
+  border-radius: 10px;
+  border: none;
+  background: var(--brand-primary);
+  color: #ffffff;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+}
+
+.start-chat-btn:hover:not(:disabled) {
+  opacity: 0.92;
+}
+
+.start-chat-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .quick-prompts {
   display: flex;
   flex-wrap: wrap;
@@ -1358,10 +1705,20 @@ function handleKeydown(e: KeyboardEvent): void {
 .pending-ai-row {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   font-size: 13px;
   color: var(--text-muted);
   padding: 8px 12px;
+}
+
+.keepalive-pill {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--success-soft);
+  color: var(--success);
 }
 
 .pending-spinner {
@@ -1371,6 +1728,29 @@ function handleKeydown(e: KeyboardEvent): void {
   border-top-color: var(--brand-primary);
   border-radius: 50%;
   animation: spin 0.8s linear infinite;
+}
+
+.reconnecting-row {
+  color: #b45309;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  border-radius: 9px;
+}
+
+.banner-action-btn {
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid #bfdbfe;
+  background: #ffffff;
+  color: #1d4ed8;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.banner-action-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .error-banner {
@@ -1383,7 +1763,18 @@ function handleKeydown(e: KeyboardEvent): void {
   font-size: 13px;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+}
+
+.error-banner-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.error-sync-btn {
+  border-color: #fecaca;
+  color: var(--danger);
 }
 
 .error-banner code {

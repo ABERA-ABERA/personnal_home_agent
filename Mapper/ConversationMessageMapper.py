@@ -1,21 +1,39 @@
-"""对话消息表的写入 Mapper。"""
+"""会话和对话消息表的读写。"""
 
 from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import Depends
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from Core.postgresql import DBSession
 from Domain.Entity.ConversationMessage import ConversationMessage
+from Domain.Entity.ConversationSession import ConversationSession
+
+
+class ConversationDeletedError(LookupError):
+    """尝试向已软删除的会话追加消息。"""
 
 
 class ConversationMessageMapper:
-    """负责将用户消息和 Agent 最终回复写入对话记录表。"""
+    """通过用户和 thread_id 隔离会话及消息。"""
 
     def __init__(self, db: AsyncSession) -> None:
         self.db = db
+
+    async def _lock_thread(self, user_id: UUID, thread_id: str) -> None:
+        """使用与消息序号触发器相同的锁，串行执行该会话的写操作。"""
+        key = f"{user_id}:{thread_id}"
+        await self.db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
+
+    async def is_thread_deleted(self, user_id: UUID, thread_id: str) -> bool:
+        """已标记软删除的会话不能继续使用。"""
+        stmt = select(ConversationSession.is_deleted).where(
+            ConversationSession.user_id == user_id,
+            ConversationSession.thread_id == thread_id,
+        )
+        return bool(await self.db.scalar(stmt))
 
     async def create(
         self,
@@ -25,7 +43,24 @@ class ConversationMessageMapper:
         thread_id: str,
         content: str,
     ) -> ConversationMessage:
-        """新增一条对话消息；session_seq 由数据库触发器生成。"""
+        """写入消息，同时维护会话摘要、首问及更新时间。"""
+        await self._lock_thread(user_id, thread_id)
+        conversation = await self.db.get(ConversationSession, (user_id, thread_id))
+        new_session = conversation is None
+        if new_session:
+            conversation = ConversationSession(user_id=user_id, thread_id=thread_id)
+            self.db.add(conversation)
+        elif conversation.is_deleted:
+            raise ConversationDeletedError
+
+        if role == 0 and conversation.first_user_question is None:
+            conversation.first_user_question = content
+            if conversation.title is None:
+                conversation.title = content.strip()[:80] or None
+        if new_session:
+            # 消息的组合外键要求会话行先写入。
+            await self.db.flush()
+
         message = ConversationMessage(
             user_id=user_id,
             role=role,
@@ -34,74 +69,83 @@ class ConversationMessageMapper:
         )
         self.db.add(message)
         await self.db.flush()
+        conversation.updated_at = max(conversation.updated_at, message.created_at)
         return message
 
     async def list_sessions(self, user_id: UUID) -> list[dict[str, object]]:
-        """按用户汇总会话 ID、首条用户消息和创建/更新时间。"""
-        active_messages = ConversationMessage.is_deleted.is_(False)
-        summaries_stmt = (
+        """直接查会话摘要，列表无需扫描或聚合消息。"""
+        stmt = (
             select(
-                ConversationMessage.thread_id.label("thread_id"),
-                func.min(ConversationMessage.created_at).label("created_at"),
-                func.max(ConversationMessage.created_at).label("updated_at"),
-            )
-            .where(ConversationMessage.user_id == user_id, active_messages)
-            .group_by(ConversationMessage.thread_id)
-            .order_by(func.max(ConversationMessage.created_at).desc())
-        )
-        summaries = (await self.db.execute(summaries_stmt)).mappings().all()
-        if not summaries:
-            return []
-
-        first_user_messages = (
-            select(
-                ConversationMessage.thread_id.label("thread_id"),
-                ConversationMessage.content.label("title"),
-                func.row_number()
-                .over(
-                    partition_by=ConversationMessage.thread_id,
-                    order_by=(ConversationMessage.session_seq.asc(), ConversationMessage.id.asc()),
-                )
-                .label("row_number"),
+                ConversationSession.thread_id,
+                ConversationSession.title,
+                ConversationSession.created_at,
+                ConversationSession.updated_at,
+                ConversationSession.is_pinned,
             )
             .where(
-                ConversationMessage.user_id == user_id,
-                ConversationMessage.role == 0,
-                active_messages,
+                ConversationSession.user_id == user_id,
+                ConversationSession.is_deleted.is_(False),
             )
-            .subquery()
+            .order_by(
+                ConversationSession.is_pinned.desc(),
+                ConversationSession.updated_at.desc(),
+                ConversationSession.thread_id.asc(),
+            )
         )
-        titles_stmt = select(
-            first_user_messages.c.thread_id,
-            first_user_messages.c.title,
-        ).where(first_user_messages.c.row_number == 1)
-        titles = {
-            row.thread_id: row.title
-            for row in (await self.db.execute(titles_stmt)).all()
-        }
-
-        return [
-            {
-                "thread_id": row["thread_id"],
-                "title": titles.get(row["thread_id"]),
-                "created_at": row["created_at"],
-                "updated_at": row["updated_at"],
-            }
-            for row in summaries
-        ]
+        rows = (await self.db.execute(stmt)).mappings().all()
+        return [dict(row) for row in rows]
 
     async def list_messages(self, user_id: UUID, thread_id: str) -> list[ConversationMessage]:
-        """按会话顺序读取指定用户的消息，包含软删除标记供前端筛选。"""
+        """按会话顺序读取指定用户的未删除消息。"""
         stmt = (
             select(ConversationMessage)
+            .join(ConversationSession)
             .where(
                 ConversationMessage.user_id == user_id,
                 ConversationMessage.thread_id == thread_id,
+                ConversationMessage.is_deleted.is_(False),
+                ConversationSession.is_deleted.is_(False),
             )
             .order_by(ConversationMessage.session_seq.asc())
         )
         result = await self.db.execute(stmt)
         return list(result.scalars().all())
+
+    async def set_pinned(self, user_id: UUID, thread_id: str, is_pinned: bool) -> bool:
+        """更新会话摘要的置顶状态。"""
+        return await self._update_session(user_id, thread_id, is_pinned=is_pinned)
+
+    async def rename(self, user_id: UUID, thread_id: str, title: str) -> bool:
+        """更新会话摘要的显示名称，保留原始首问。"""
+        return await self._update_session(user_id, thread_id, title=title)
+
+    async def _update_session(self, user_id: UUID, thread_id: str, **values: bool | str) -> bool:
+        await self._lock_thread(user_id, thread_id)
+        result = await self.db.execute(
+            update(ConversationSession)
+            .where(
+                ConversationSession.user_id == user_id,
+                ConversationSession.thread_id == thread_id,
+                ConversationSession.is_deleted.is_(False),
+            )
+            .values(**values)
+        )
+        return result.rowcount > 0
+
+    async def soft_delete(self, user_id: UUID, thread_id: str) -> bool:
+        """在同一个事务中软删除会话和关联消息。"""
+        if not await self._update_session(user_id, thread_id, is_deleted=True, is_pinned=False):
+            return False
+        await self.db.execute(
+            update(ConversationMessage)
+            .where(
+                ConversationMessage.user_id == user_id,
+                ConversationMessage.thread_id == thread_id,
+                ConversationMessage.is_deleted.is_(False),
+            )
+            .values(is_deleted=True)
+        )
+        return True
 
 
 def get_conversation_message_mapper(db: DBSession) -> ConversationMessageMapper:

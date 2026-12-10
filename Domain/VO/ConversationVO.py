@@ -15,6 +15,7 @@ class ConversationSessionVO(BaseModel):
     title: str
     created_at: datetime
     updated_at: datetime
+    is_pinned: bool
 
 
 class ConversationMessageVO(BaseModel):
@@ -31,6 +32,5 @@ class ConversationMessageVO(BaseModel):
     price: Decimal | None = None
     usage: dict[str, Any] | None = None
     cache_hit: bool | None = None
-    is_pinned: bool
     is_deleted: bool
     created_at: datetime

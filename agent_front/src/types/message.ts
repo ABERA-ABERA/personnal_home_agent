@@ -8,7 +8,7 @@ export interface MessageUsage {
 }
 
 /**
- * Mirrors `public."ConversationMessage"` in PostgreSQL / `Domain/Entity/ConversationMessage.py`.
+ * Mirrors `t_chat_message` in PostgreSQL.
  */
 export interface ConversationMessageMeta {
   id: string
@@ -19,7 +19,6 @@ export interface ConversationMessageMeta {
   price: string | number | null
   usage: MessageUsage | null
   cache_hit: boolean | null
-  is_pinned: boolean
   is_deleted: boolean
   created_at: string
 }
@@ -29,6 +28,7 @@ export interface ConversationSessionVO {
   title: string
   created_at: string
   updated_at: string
+  is_pinned: boolean
 }
 
 export interface ConversationMessageVO extends ConversationMessageMeta {
@@ -46,7 +46,6 @@ export interface IncomingMessageMetaPatch {
   price?: string | number | null
   usage?: MessageUsage | null
   cache_hit?: boolean | null
-  is_pinned?: boolean
   is_deleted?: boolean
   created_at?: string
 }

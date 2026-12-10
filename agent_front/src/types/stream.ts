@@ -32,6 +32,7 @@ export interface ContentBlockPayload {
 
 export interface RawSseLogItem {
   id: string
+  eventId?: string
   seq: number
   runId: string
   threadId: string
@@ -48,11 +49,21 @@ export interface StreamRunSummary {
   question: string
   requestUrl: string
   authHeader: string | null
-  status: 'idle' | 'streaming' | 'interrupted' | 'completed' | 'error' | 'aborted'
+  mode: 'queued_chat' | 'approval_resume'
+  isReconnect?: boolean
+  queued?: boolean
+  status: 'idle' | 'streaming' | 'reconnecting' | 'interrupted' | 'completed' | 'error' | 'aborted'
   startedAt: number | null
   endedAt: number | null
   eventCount: number
   textChunkCount: number
   imageCount: number
   toolCallCount: number
+  keepaliveCount: number
+  lastKeepaliveAt: number | null
+  lastEventId?: string | null
+  reconnectAttempt?: number
+  needsHistorySync?: boolean
+  httpStatus?: number | null
+  errorMessage?: string | null
 }

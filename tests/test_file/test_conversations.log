@@ -1,88 +1,258 @@
-2026-12-10 18:04:48,085 INFO ========== 会话权限与边界测试开始 ==========
-2026-12-10 18:04:48,085 INFO 
-================================================================================
-2026-12-10 18:04:48,085 INFO 测试函数：ConversationControllerAuthTests.test_conversation_routes_reject_requests_without_bearer_token
-2026-12-10 18:04:48,085 INFO 测试功能：未携带 Bearer Token 的会话请求必须返回 401。
-2026-12-10 18:04:48,085 INFO --------------------------------------------------------------------------------
-2026-12-10 18:04:48,085 INFO 输入：GET /conversations，无 Authorization 头；输出：HTTP 401 body={"detail":"Not authenticated"}
-2026-12-10 18:04:48,094 INFO 测试函数结束：test_conversation_routes_reject_requests_without_bearer_token
-2026-12-10 18:04:48,094 INFO ================================================================================
+2026-12-10 23:18:35,383 INFO ========== 会话权限与边界测试开始 ==========
+2026-12-10 23:18:35,384 INFO ================================================================================
+2026-12-10 23:18:35,384 INFO 测试函数：ConversationControllerAuthTests.test_conversation_routes_reject_requests_without_bearer_token
+2026-12-10 23:18:35,384 INFO 测试功能：未携带 Bearer Token 的会话请求必须返回 401。
+2026-12-10 23:18:35,384 INFO --------------------------------------------------------------------------------
+2026-12-10 23:18:35,393 INFO 输入：GET /conversations，无 Authorization 头；输出：HTTP 401 body={"detail":"Not authenticated"}
+2026-12-10 23:18:35,400 INFO 测试函数结束：test_conversation_routes_reject_requests_without_bearer_token
+2026-12-10 23:18:35,400 INFO ================================================================================
 
-2026-12-10 18:04:48,094 INFO 
-================================================================================
-2026-12-10 18:04:48,094 INFO 测试函数：ConversationControllerAuthTests.test_list_endpoint_uses_jwt_user_not_spoofed_user_id_query
-2026-12-10 18:04:48,094 INFO 测试功能：用户伪造 user_id 查询参数时，列表接口仍使用鉴权依赖给出的用户。
-2026-12-10 18:04:48,094 INFO --------------------------------------------------------------------------------
-2026-12-10 18:04:48,121 INFO 输入：GET /conversations?user_id=f612af6f-ac58-40e1-b2a5-2920fd1cf98d；鉴权用户=a73b6ac6-0180-459e-b93c-4b3178055982
-2026-12-10 18:04:48,121 INFO 输出：HTTP 200 body=[] service_user_ids=[UUID('a73b6ac6-0180-459e-b93c-4b3178055982')]
-2026-12-10 18:04:48,125 INFO 测试函数结束：test_list_endpoint_uses_jwt_user_not_spoofed_user_id_query
-2026-12-10 18:04:48,128 INFO ================================================================================
+2026-12-10 23:18:35,404 INFO ================================================================================
+2026-12-10 23:18:35,404 INFO 测试函数：ConversationControllerAuthTests.test_list_endpoint_uses_jwt_user_not_spoofed_user_id_query
+2026-12-10 23:18:35,404 INFO 测试功能：用户伪造 user_id 查询参数时，列表接口仍使用鉴权依赖给出的用户。
+2026-12-10 23:18:35,404 INFO --------------------------------------------------------------------------------
+2026-12-10 23:18:35,428 INFO 输入：GET /conversations?user_id=de7a910e-b6a0-4181-9e07-da6abdca8235；鉴权用户=fe9a1e43-a9a1-44c9-b3d5-ad5d216931b1
+2026-12-10 23:18:35,428 INFO 输出：HTTP 200 body=[] service_user_ids=[UUID('fe9a1e43-a9a1-44c9-b3d5-ad5d216931b1')]
+2026-12-10 23:18:35,428 INFO 测试函数结束：test_list_endpoint_uses_jwt_user_not_spoofed_user_id_query
+2026-12-10 23:18:35,433 INFO ================================================================================
 
-2026-12-10 18:04:48,133 INFO 
-================================================================================
-2026-12-10 18:04:48,133 INFO 测试函数：ConversationControllerAuthTests.test_message_endpoint_uses_jwt_user_when_session_and_user_are_spoofed
-2026-12-10 18:04:48,133 INFO 测试功能：伪造路径会话 ID 和 user_id 查询参数不能改变当前鉴权用户。
-2026-12-10 18:04:48,133 INFO --------------------------------------------------------------------------------
-2026-12-10 18:04:48,141 INFO 输入：GET /conversations/37f3daa9-670d-4c0b-aecb-73e627dfff3b:9e0c39d6-184f-495d-bf7c-21a83cdb51d8/messages?user_id=37f3daa9-670d-4c0b-aecb-73e627dfff3b；鉴权用户=1facd0d5-6149-4d39-b025-9bb06af36580
-2026-12-10 18:04:48,141 INFO 输出：HTTP 200 body=[] service_calls=[(UUID('1facd0d5-6149-4d39-b025-9bb06af36580'), '37f3daa9-670d-4c0b-aecb-73e627dfff3b:9e0c39d6-184f-495d-bf7c-21a83cdb51d8')]
-2026-12-10 18:04:48,145 INFO 测试函数结束：test_message_endpoint_uses_jwt_user_when_session_and_user_are_spoofed
-2026-12-10 18:04:48,145 INFO ================================================================================
+2026-12-10 23:18:35,433 INFO ================================================================================
+2026-12-10 23:18:35,433 INFO 测试函数：ConversationControllerAuthTests.test_message_endpoint_uses_jwt_user_when_session_and_user_are_spoofed
+2026-12-10 23:18:35,433 INFO 测试功能：伪造路径会话 ID 和 user_id 查询参数不能改变当前鉴权用户。
+2026-12-10 23:18:35,433 INFO --------------------------------------------------------------------------------
+2026-12-10 23:18:35,446 INFO 输入：GET /conversations/3f379aae-0cca-4bc6-96e4-62c179517409:b778bd9a-d5e8-44b3-8edd-0fa336ed82f9/messages?user_id=3f379aae-0cca-4bc6-96e4-62c179517409；鉴权用户=41b194fc-449d-474f-b786-b479e0f58bec
+2026-12-10 23:18:35,446 INFO 输出：HTTP 200 body=[] service_calls=[(UUID('41b194fc-449d-474f-b786-b479e0f58bec'), '3f379aae-0cca-4bc6-96e4-62c179517409:b778bd9a-d5e8-44b3-8edd-0fa336ed82f9')]
+2026-12-10 23:18:35,449 INFO 测试函数结束：test_message_endpoint_uses_jwt_user_when_session_and_user_are_spoofed
+2026-12-10 23:18:35,449 INFO ================================================================================
 
-2026-12-10 18:04:48,149 INFO 
-================================================================================
-2026-12-10 18:04:48,149 INFO 测试函数：ConversationMapperScopeTests.test_message_query_filters_user_id_and_thread_id
-2026-12-10 18:04:48,149 INFO 测试功能：消息 SQL 必须将 user_id 与组合后的 thread_id 同时作为查询条件。
-2026-12-10 18:04:48,149 INFO --------------------------------------------------------------------------------
-2026-12-10 18:04:48,156 INFO 输入：user_id=05fc4cb2-e274-4799-94d2-2485118cf6d5 thread_id=05fc4cb2-e274-4799-94d2-2485118cf6d5:53350f3e-826e-4410-b9a9-67d2bec81770:4f74d733-c9c3-4098-81d3-2c69d77689bb
-2026-12-10 18:04:48,156 INFO 输出 SQL：SELECT public."ConversationMessage".id, public."ConversationMessage".user_id, public."ConversationMessage".role, public."ConversationMessage".thread_id, public."ConversationMessage".session_seq, public."ConversationMessage".content, public."ConversationMessage".price, public."ConversationMessage".usage, public."ConversationMessage".cache_hit, public."ConversationMessage".is_pinned, public."ConversationMessage".is_deleted, public."ConversationMessage".created_at 
-FROM public."ConversationMessage" 
-WHERE public."ConversationMessage".user_id = %(user_id_1)s::UUID AND public."ConversationMessage".thread_id = %(thread_id_1)s::VARCHAR ORDER BY public."ConversationMessage".session_seq ASC
-2026-12-10 18:04:48,156 INFO 输出 SQL bind 参数：{'user_id_1': UUID('05fc4cb2-e274-4799-94d2-2485118cf6d5'), 'thread_id_1': '05fc4cb2-e274-4799-94d2-2485118cf6d5:53350f3e-826e-4410-b9a9-67d2bec81770:4f74d733-c9c3-4098-81d3-2c69d77689bb'}；返回消息数=0
-2026-12-10 18:04:48,159 INFO 测试函数结束：test_message_query_filters_user_id_and_thread_id
-2026-12-10 18:04:48,159 INFO ================================================================================
+2026-12-10 23:18:35,458 INFO ================================================================================
+2026-12-10 23:18:35,458 INFO 测试函数：ConversationMapperScopeTests.test_message_query_filters_user_id_and_thread_id
+2026-12-10 23:18:35,458 INFO 测试功能：消息 SQL 必须将 user_id 与组合后的 thread_id 同时作为查询条件。
+2026-12-10 23:18:35,458 INFO --------------------------------------------------------------------------------
+2026-12-10 23:18:35,464 INFO 输入：user_id=a05fe77b-cbe5-4bad-be9f-ec4eacf897ad thread_id=a05fe77b-cbe5-4bad-be9f-ec4eacf897ad:ef4b7a50-287a-4dfb-b31e-067799857794:e7fb770a-8756-475e-9127-08fcf857885b
+2026-12-10 23:18:35,464 INFO 输出 SQL：SELECT public.t_chat_message.id, public.t_chat_message.user_id, public.t_chat_message.role, public.t_chat_message.thread_id, public.t_chat_message.session_seq, public.t_chat_message.content, public.t_chat_message.price, public.t_chat_message.usage, public.t_chat_message.cache_hit, public.t_chat_message.is_deleted, public.t_chat_message.created_at FROM public.t_chat_message JOIN public.t_agent_session ON public.t_agent_session.user_id = public.t_chat_message.user_id AND public.t_agent_session.thread_id = public.t_chat_message.thread_id WHERE public.t_chat_message.user_id = %(user_id_1)s::UUID AND public.t_chat_message.thread_id = %(thread_id_1)s::VARCHAR AND public.t_chat_message.is_deleted IS false AND public.t_agent_session.is_deleted IS false ORDER BY public.t_chat_message.session_seq ASC
+2026-12-10 23:18:35,464 INFO 输出 SQL bind 参数：{'user_id_1': UUID('a05fe77b-cbe5-4bad-be9f-ec4eacf897ad'), 'thread_id_1': 'a05fe77b-cbe5-4bad-be9f-ec4eacf897ad:ef4b7a50-287a-4dfb-b31e-067799857794:e7fb770a-8756-475e-9127-08fcf857885b'}；返回消息数=0
+2026-12-10 23:18:35,465 INFO 测试函数结束：test_message_query_filters_user_id_and_thread_id
+2026-12-10 23:18:35,465 INFO ================================================================================
 
-2026-12-10 18:04:48,163 INFO 
-================================================================================
-2026-12-10 18:04:48,163 INFO 测试函数：ConversationMapperScopeTests.test_session_list_query_is_scoped_to_user_id
-2026-12-10 18:04:48,164 INFO 测试功能：会话汇总 SQL 必须按当前 user_id 查询。
-2026-12-10 18:04:48,164 INFO --------------------------------------------------------------------------------
-2026-12-10 18:04:48,168 INFO 输入：authenticated_user_id=e9e8a121-cf3f-432e-baa7-8c2b3a997bf2
-2026-12-10 18:04:48,168 INFO 输出 SQL：SELECT public."ConversationMessage".thread_id AS thread_id, min(public."ConversationMessage".created_at) AS created_at, max(public."ConversationMessage".created_at) AS updated_at 
-FROM public."ConversationMessage" 
-WHERE public."ConversationMessage".user_id = %(user_id_1)s::UUID AND public."ConversationMessage".is_deleted IS false GROUP BY public."ConversationMessage".thread_id ORDER BY max(public."ConversationMessage".created_at) DESC
-2026-12-10 18:04:48,168 INFO 输出 SQL bind 参数：{'user_id_1': UUID('e9e8a121-cf3f-432e-baa7-8c2b3a997bf2')}；返回会话数=0
-2026-12-10 18:04:48,170 INFO 测试函数结束：test_session_list_query_is_scoped_to_user_id
-2026-12-10 18:04:48,170 INFO ================================================================================
+2026-12-10 23:18:35,469 INFO ================================================================================
+2026-12-10 23:18:35,469 INFO 测试函数：ConversationMapperScopeTests.test_session_list_query_is_scoped_to_user_id
+2026-12-10 23:18:35,469 INFO 测试功能：会话汇总 SQL 必须按当前 user_id 查询。
+2026-12-10 23:18:35,469 INFO --------------------------------------------------------------------------------
+2026-12-10 23:18:35,474 INFO 输入：authenticated_user_id=af38a352-f1ea-4ca9-ac13-cca00a9570e0
+2026-12-10 23:18:35,474 INFO 输出 SQL：SELECT public.t_agent_session.thread_id, public.t_agent_session.title, public.t_agent_session.created_at, public.t_agent_session.updated_at, public.t_agent_session.is_pinned FROM public.t_agent_session WHERE public.t_agent_session.user_id = %(user_id_1)s::UUID AND public.t_agent_session.is_deleted IS false ORDER BY public.t_agent_session.is_pinned DESC, public.t_agent_session.updated_at DESC, public.t_agent_session.thread_id ASC
+2026-12-10 23:18:35,474 INFO 输出 SQL bind 参数：{'user_id_1': UUID('af38a352-f1ea-4ca9-ac13-cca00a9570e0')}；返回会话数=0
+2026-12-10 23:18:35,479 INFO 测试函数结束：test_session_list_query_is_scoped_to_user_id
+2026-12-10 23:18:35,479 INFO ================================================================================
 
-2026-12-10 18:04:48,174 INFO 
-================================================================================
-2026-12-10 18:04:48,174 INFO 测试函数：ConversationServiceBoundaryTests.test_empty_and_overlong_session_ids_are_rejected_before_query
-2026-12-10 18:04:48,174 INFO 测试功能：空白和组合后超长的会话 ID 必须在查询数据库前拒绝。
-2026-12-10 18:04:48,174 INFO --------------------------------------------------------------------------------
-2026-12-10 18:04:48,178 INFO 输入：user_id=90d76ae8-a4fe-4ec4-8f2d-fc1a0bb1ddad session_id_length=0；输出：HTTP 422 detail=session_id 不能为空
-2026-12-10 18:04:48,178 INFO 输入：user_id=90d76ae8-a4fe-4ec4-8f2d-fc1a0bb1ddad session_id_length=3；输出：HTTP 422 detail=session_id 不能为空
-2026-12-10 18:04:48,178 INFO 输入：user_id=90d76ae8-a4fe-4ec4-8f2d-fc1a0bb1ddad session_id_length=255；输出：HTTP 422 detail=user_id 与 session_id 组合后的 thread_id 不能超过 255 个字符
-2026-12-10 18:04:48,180 INFO 测试函数结束：test_empty_and_overlong_session_ids_are_rejected_before_query
-2026-12-10 18:04:48,180 INFO ================================================================================
+2026-12-10 23:18:35,482 INFO ================================================================================
+2026-12-10 23:18:35,482 INFO 测试函数：ConversationMutationTests.test_first_user_question_is_copied_once_and_rename_changes_only_title
+2026-12-10 23:18:35,482 INFO 测试功能：首次写入保存完整首问，改名与后续提问均不覆盖首问。
+2026-12-10 23:18:35,482 INFO --------------------------------------------------------------------------------
+2026-12-10 23:18:37,169 INFO 输入：GET /conversations user=e16adbed-66fc-494b-b824-7772ac1970ce params=None json=None
+2026-12-10 23:18:37,169 INFO 输出：HTTP 200 body=[{"session_id":"new-thread","title":"首问原文 长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长","created_at":"2026-12-10T14:18:37","updated_at":"2026-12-10T14:18:37","is_pinned":false},{"session_id":"newest","title":"newest message 1","created_at":"2026-01-01T00:03:01","updated_at":"2026-01-01T00:03:02","is_pinned":false},{"session_id":"second","title":"second message 1","created_at":"2026-01-01T00:02:01","updated_at":"2026-01-01T00:02:02","is_pinned":false},{"session_id":"first","title":"first message 1","created_at":"2026-01-01T00:01:01","updated_at":"2026-01-01T00:01:02","is_pinned":false}]
+2026-12-10 23:18:37,179 INFO 输入：PATCH /conversations/new-thread/title user=e16adbed-66fc-494b-b824-7772ac1970ce params=None json={'title': '  用户新标题  '}
+2026-12-10 23:18:37,179 INFO 输出：HTTP 204 body=
+2026-12-10 23:18:37,201 INFO 输入：GET /conversations user=e16adbed-66fc-494b-b824-7772ac1970ce params=None json=None
+2026-12-10 23:18:37,201 INFO 输出：HTTP 200 body=[{"session_id":"new-thread","title":"用户新标题","created_at":"2026-12-10T14:18:37","updated_at":"2026-12-10T14:18:37","is_pinned":false},{"session_id":"newest","title":"newest message 1","created_at":"2026-01-01T00:03:01","updated_at":"2026-01-01T00:03:02","is_pinned":false},{"session_id":"second","title":"second message 1","created_at":"2026-01-01T00:02:01","updated_at":"2026-01-01T00:02:02","is_pinned":false},{"session_id":"first","title":"first message 1","created_at":"2026-01-01T00:01:01","updated_at":"2026-01-01T00:01:02","is_pinned":false}]
+2026-12-10 23:18:37,202 INFO 会话摘要：first_user_question='  首问原文 长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长  ' title='用户新标题'
+2026-12-10 23:18:37,206 INFO 测试函数结束：test_first_user_question_is_copied_once_and_rename_changes_only_title
+2026-12-10 23:18:37,206 INFO ================================================================================
 
-2026-12-10 18:04:48,183 INFO 
-================================================================================
-2026-12-10 18:04:48,183 INFO 测试函数：ConversationServiceBoundaryTests.test_list_sessions_drops_rows_outside_authenticated_user_prefix
-2026-12-10 18:04:48,183 INFO 测试功能：会话列表不得返回前缀不属于当前用户的记录。
-2026-12-10 18:04:48,183 INFO --------------------------------------------------------------------------------
-2026-12-10 18:04:48,186 INFO 输入：authenticated_user_id=e1ad1776-202d-4a7b-9441-a1722b6d9e68；Mapper 返回 thread_id=['e1ad1776-202d-4a7b-9441-a1722b6d9e68:owned-session', 'e3c6b7c1-9f7c-42ef-8a00-e9b8243fc7ac:private-session', 'e1ad1776-202d-4a7b-9441-a1722b6d9e68:']
-2026-12-10 18:04:48,186 INFO 输出：会话 ID=['owned-session']
-2026-12-10 18:04:48,188 INFO 测试函数结束：test_list_sessions_drops_rows_outside_authenticated_user_prefix
-2026-12-10 18:04:48,188 INFO ================================================================================
+2026-12-10 23:18:37,211 INFO ================================================================================
+2026-12-10 23:18:37,211 INFO 测试函数：ConversationMutationTests.test_foreign_session_and_user_id_cannot_change_another_users_conversation
+2026-12-10 23:18:37,211 INFO 测试功能：他人会话、拼接的 thread_id 和伪造的 user_id 都无法越权修改会话。
+2026-12-10 23:18:37,212 INFO --------------------------------------------------------------------------------
+2026-12-10 23:18:37,233 INFO 输入：PATCH /conversations/private/pin user=29ffbd48-d2d1-47e0-baaf-e44ed81c03d8 params={'user_id': '244b5c68-4d55-4a90-9bb8-24c089afd13b'} json={'is_pinned': True}
+2026-12-10 23:18:37,238 INFO 输出：HTTP 404 body={"detail":"会话不存在"}
+2026-12-10 23:18:37,252 INFO 输入：DELETE /conversations/private user=29ffbd48-d2d1-47e0-baaf-e44ed81c03d8 params={'user_id': '244b5c68-4d55-4a90-9bb8-24c089afd13b'} json=None
+2026-12-10 23:18:37,252 INFO 输出：HTTP 404 body={"detail":"会话不存在"}
+2026-12-10 23:18:37,265 INFO 输入：PATCH /conversations/244b5c68-4d55-4a90-9bb8-24c089afd13b:private/pin user=29ffbd48-d2d1-47e0-baaf-e44ed81c03d8 params={'user_id': '244b5c68-4d55-4a90-9bb8-24c089afd13b'} json={'is_pinned': True}
+2026-12-10 23:18:37,266 INFO 输出：HTTP 404 body={"detail":"会话不存在"}
+2026-12-10 23:18:37,278 INFO 输入：DELETE /conversations/244b5c68-4d55-4a90-9bb8-24c089afd13b:private user=29ffbd48-d2d1-47e0-baaf-e44ed81c03d8 params={'user_id': '244b5c68-4d55-4a90-9bb8-24c089afd13b'} json=None
+2026-12-10 23:18:37,278 INFO 输出：HTTP 404 body={"detail":"会话不存在"}
+2026-12-10 23:18:37,293 INFO 输入：PATCH /conversations/missing/pin user=29ffbd48-d2d1-47e0-baaf-e44ed81c03d8 params={'user_id': '244b5c68-4d55-4a90-9bb8-24c089afd13b'} json={'is_pinned': True}
+2026-12-10 23:18:37,293 INFO 输出：HTTP 404 body={"detail":"会话不存在"}
+2026-12-10 23:18:37,314 INFO 输入：DELETE /conversations/missing user=29ffbd48-d2d1-47e0-baaf-e44ed81c03d8 params={'user_id': '244b5c68-4d55-4a90-9bb8-24c089afd13b'} json=None
+2026-12-10 23:18:37,314 INFO 输出：HTTP 404 body={"detail":"会话不存在"}
+2026-12-10 23:18:37,327 INFO 输入：GET /conversations user=244b5c68-4d55-4a90-9bb8-24c089afd13b params=None json=None
+2026-12-10 23:18:37,327 INFO 输出：HTTP 200 body=[{"session_id":"private","title":"private message 1","created_at":"2026-01-01T00:05:01","updated_at":"2026-01-01T00:05:02","is_pinned":false},{"session_id":"first","title":"first message 1","created_at":"2026-01-01T00:04:01","updated_at":"2026-01-01T00:04:02","is_pinned":false}]
+2026-12-10 23:18:37,342 INFO 输入：PATCH /conversations/first/pin user=29ffbd48-d2d1-47e0-baaf-e44ed81c03d8 params={'user_id': '244b5c68-4d55-4a90-9bb8-24c089afd13b'} json={'is_pinned': True}
+2026-12-10 23:18:37,342 INFO 输出：HTTP 204 body=
+2026-12-10 23:18:37,363 INFO 输入：GET /conversations user=29ffbd48-d2d1-47e0-baaf-e44ed81c03d8 params=None json=None
+2026-12-10 23:18:37,363 INFO 输出：HTTP 200 body=[{"session_id":"first","title":"first message 1","created_at":"2026-01-01T00:01:01","updated_at":"2026-01-01T00:01:02","is_pinned":true},{"session_id":"newest","title":"newest message 1","created_at":"2026-01-01T00:03:01","updated_at":"2026-01-01T00:03:02","is_pinned":false},{"session_id":"second","title":"second message 1","created_at":"2026-01-01T00:02:01","updated_at":"2026-01-01T00:02:02","is_pinned":false}]
+2026-12-10 23:18:37,478 INFO 输入：GET /conversations user=244b5c68-4d55-4a90-9bb8-24c089afd13b params=None json=None
+2026-12-10 23:18:37,478 INFO 输出：HTTP 200 body=[{"session_id":"private","title":"private message 1","created_at":"2026-01-01T00:05:01","updated_at":"2026-01-01T00:05:02","is_pinned":false},{"session_id":"first","title":"first message 1","created_at":"2026-01-01T00:04:01","updated_at":"2026-01-01T00:04:02","is_pinned":false}]
+2026-12-10 23:18:37,483 INFO 测试函数结束：test_foreign_session_and_user_id_cannot_change_another_users_conversation
+2026-12-10 23:18:37,483 INFO ================================================================================
 
-2026-12-10 18:04:48,191 INFO 
-================================================================================
-2026-12-10 18:04:48,191 INFO 测试函数：ConversationServiceBoundaryTests.test_session_id_from_another_user_is_prefixed_with_authenticated_user
-2026-12-10 18:04:48,191 INFO 测试功能：伪造他人会话 ID 时，只能组合出当前用户的 thread_id。
-2026-12-10 18:04:48,191 INFO --------------------------------------------------------------------------------
-2026-12-10 18:04:48,193 INFO 输入：authenticated_user_id=58f9c0d1-f6fb-4855-98a3-e58df89fab61 forged_session_id=45f26b93-c2e1-4b44-94d0-a3ccf9923afa:832a446c-d1bb-4b96-8b9f-01b0ae18e1d5
-2026-12-10 18:04:48,194 INFO 输出：mapper.list_messages 调用=call(UUID('58f9c0d1-f6fb-4855-98a3-e58df89fab61'), '58f9c0d1-f6fb-4855-98a3-e58df89fab61:45f26b93-c2e1-4b44-94d0-a3ccf9923afa:832a446c-d1bb-4b96-8b9f-01b0ae18e1d5')；返回消息数=0
-2026-12-10 18:04:48,196 INFO 测试函数结束：test_session_id_from_another_user_is_prefixed_with_authenticated_user
-2026-12-10 18:04:48,196 INFO ================================================================================
+2026-12-10 23:18:37,485 INFO ================================================================================
+2026-12-10 23:18:37,485 INFO 测试函数：ConversationMutationTests.test_invalid_pin_payload_and_session_ids_are_rejected
+2026-12-10 23:18:37,485 INFO 测试功能：拒绝非布尔值、额外 user_id 请求字段，以及空白或超长的会话 ID。
+2026-12-10 23:18:37,485 INFO --------------------------------------------------------------------------------
+2026-12-10 23:18:37,509 INFO 输入：PATCH /conversations/first/pin user=da471394-e061-4e12-a5db-41f653211756 params=None json={}
+2026-12-10 23:18:37,509 INFO 输出：HTTP 422 body={"detail":[{"type":"missing","loc":["body","is_pinned"],"msg":"Field required","input":{}}]}
+2026-12-10 23:18:37,526 INFO 输入：PATCH /conversations/first/pin user=da471394-e061-4e12-a5db-41f653211756 params=None json={'is_pinned': 'true'}
+2026-12-10 23:18:37,526 INFO 输出：HTTP 422 body={"detail":[{"type":"bool_type","loc":["body","is_pinned"],"msg":"Input should be a valid boolean","input":"true"}]}
+2026-12-10 23:18:37,539 INFO 输入：PATCH /conversations/first/pin user=da471394-e061-4e12-a5db-41f653211756 params=None json={'is_pinned': 1}
+2026-12-10 23:18:37,539 INFO 输出：HTTP 422 body={"detail":[{"type":"bool_type","loc":["body","is_pinned"],"msg":"Input should be a valid boolean","input":1}]}
+2026-12-10 23:18:37,552 INFO 输入：PATCH /conversations/first/pin user=da471394-e061-4e12-a5db-41f653211756 params=None json={'is_pinned': True, 'user_id': '3b7ed24f-10b9-4120-80a9-8d70c4835137'}
+2026-12-10 23:18:37,552 INFO 输出：HTTP 422 body={"detail":[{"type":"extra_forbidden","loc":["body","user_id"],"msg":"Extra inputs are not permitted","input":"3b7ed24f-10b9-4120-80a9-8d70c4835137"}]}
+2026-12-10 23:18:37,565 INFO 输入：PATCH /conversations/%20/pin user=da471394-e061-4e12-a5db-41f653211756 params=None json={'is_pinned': True}
+2026-12-10 23:18:37,565 INFO 输出：HTTP 422 body={"detail":"session_id 不能为空"}
+2026-12-10 23:18:37,579 INFO 输入：DELETE /conversations/%20 user=da471394-e061-4e12-a5db-41f653211756 params=None json=None
+2026-12-10 23:18:37,579 INFO 输出：HTTP 422 body={"detail":"session_id 不能为空"}
+2026-12-10 23:18:37,592 INFO 输入：PATCH /conversations/session%00/pin user=da471394-e061-4e12-a5db-41f653211756 params=None json={'is_pinned': True}
+2026-12-10 23:18:37,592 INFO 输出：HTTP 422 body={"detail":"session_id 不能包含空字符"}
+2026-12-10 23:18:37,604 INFO 输入：DELETE /conversations/session%00 user=da471394-e061-4e12-a5db-41f653211756 params=None json=None
+2026-12-10 23:18:37,604 INFO 输出：HTTP 422 body={"detail":"session_id 不能包含空字符"}
+2026-12-10 23:18:37,614 INFO 输入：PATCH /conversations/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/pin user=da471394-e061-4e12-a5db-41f653211756 params=None json={'is_pinned': True}
+2026-12-10 23:18:37,614 INFO 输出：HTTP 422 body={"detail":"user_id 与 session_id 组合后的 thread_id 不能超过 255 个字符"}
+2026-12-10 23:18:37,628 INFO 输入：DELETE /conversations/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx user=da471394-e061-4e12-a5db-41f653211756 params=None json=None
+2026-12-10 23:18:37,628 INFO 输出：HTTP 422 body={"detail":"user_id 与 session_id 组合后的 thread_id 不能超过 255 个字符"}
+2026-12-10 23:18:37,646 INFO 输入：PATCH /conversations/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/pin user=da471394-e061-4e12-a5db-41f653211756 params=None json={'is_pinned': True}
+2026-12-10 23:18:37,646 INFO 输出：HTTP 404 body={"detail":"会话不存在"}
+2026-12-10 23:18:37,661 INFO 输入：GET /conversations user=da471394-e061-4e12-a5db-41f653211756 params=None json=None
+2026-12-10 23:18:37,661 INFO 输出：HTTP 200 body=[{"session_id":"newest","title":"newest message 1","created_at":"2026-01-01T00:03:01","updated_at":"2026-01-01T00:03:02","is_pinned":false},{"session_id":"second","title":"second message 1","created_at":"2026-01-01T00:02:01","updated_at":"2026-01-01T00:02:02","is_pinned":false},{"session_id":"first","title":"first message 1","created_at":"2026-01-01T00:01:01","updated_at":"2026-01-01T00:01:02","is_pinned":false}]
+2026-12-10 23:18:37,664 INFO 测试函数结束：test_invalid_pin_payload_and_session_ids_are_rejected
+2026-12-10 23:18:37,664 INFO ================================================================================
 
-2026-12-10 18:04:48,201 INFO ========== 会话权限与边界测试结束 ==========
+2026-12-10 23:18:37,669 INFO ================================================================================
+2026-12-10 23:18:37,669 INFO 测试函数：ConversationMutationTests.test_multiple_pins_can_be_set_and_removed_independently
+2026-12-10 23:18:37,669 INFO 测试功能：多个会话可同时置顶，组内按更新时间排序，重复置顶与取消置顶不会影响其他会话。
+2026-12-10 23:18:37,669 INFO --------------------------------------------------------------------------------
+2026-12-10 23:18:37,700 INFO 输入：GET /conversations user=44df9951-014d-49c8-be01-325a3eb16cf4 params=None json=None
+2026-12-10 23:18:37,700 INFO 输出：HTTP 200 body=[{"session_id":"newest","title":"newest message 1","created_at":"2026-01-01T00:03:01","updated_at":"2026-01-01T00:03:02","is_pinned":false},{"session_id":"second","title":"second message 1","created_at":"2026-01-01T00:02:01","updated_at":"2026-01-01T00:02:02","is_pinned":false},{"session_id":"first","title":"first message 1","created_at":"2026-01-01T00:01:01","updated_at":"2026-01-01T00:01:02","is_pinned":false}]
+2026-12-10 23:18:37,713 INFO 输入：PATCH /conversations/first/pin user=44df9951-014d-49c8-be01-325a3eb16cf4 params=None json={'is_pinned': True}
+2026-12-10 23:18:37,713 INFO 输出：HTTP 204 body=
+2026-12-10 23:18:37,728 INFO 输入：PATCH /conversations/second/pin user=44df9951-014d-49c8-be01-325a3eb16cf4 params=None json={'is_pinned': True}
+2026-12-10 23:18:37,728 INFO 输出：HTTP 204 body=
+2026-12-10 23:18:37,745 INFO 输入：PATCH /conversations/first/pin user=44df9951-014d-49c8-be01-325a3eb16cf4 params=None json={'is_pinned': True}
+2026-12-10 23:18:37,745 INFO 输出：HTTP 204 body=
+2026-12-10 23:18:37,761 INFO 输入：GET /conversations user=44df9951-014d-49c8-be01-325a3eb16cf4 params=None json=None
+2026-12-10 23:18:37,761 INFO 输出：HTTP 200 body=[{"session_id":"second","title":"second message 1","created_at":"2026-01-01T00:02:01","updated_at":"2026-01-01T00:02:02","is_pinned":true},{"session_id":"first","title":"first message 1","created_at":"2026-01-01T00:01:01","updated_at":"2026-01-01T00:01:02","is_pinned":true},{"session_id":"newest","title":"newest message 1","created_at":"2026-01-01T00:03:01","updated_at":"2026-01-01T00:03:02","is_pinned":false}]
+2026-12-10 23:18:37,776 INFO 输入：PATCH /conversations/first/pin user=44df9951-014d-49c8-be01-325a3eb16cf4 params=None json={'is_pinned': False}
+2026-12-10 23:18:37,776 INFO 输出：HTTP 204 body=
+2026-12-10 23:18:37,790 INFO 输入：GET /conversations user=44df9951-014d-49c8-be01-325a3eb16cf4 params=None json=None
+2026-12-10 23:18:37,790 INFO 输出：HTTP 200 body=[{"session_id":"second","title":"second message 1","created_at":"2026-01-01T00:02:01","updated_at":"2026-01-01T00:02:02","is_pinned":true},{"session_id":"newest","title":"newest message 1","created_at":"2026-01-01T00:03:01","updated_at":"2026-01-01T00:03:02","is_pinned":false},{"session_id":"first","title":"first message 1","created_at":"2026-01-01T00:01:01","updated_at":"2026-01-01T00:01:02","is_pinned":false}]
+2026-12-10 23:18:37,803 INFO 输入：GET /conversations user=fdead576-cdea-416e-baee-9a7c1cdc185b params=None json=None
+2026-12-10 23:18:37,803 INFO 输出：HTTP 200 body=[{"session_id":"private","title":"private message 1","created_at":"2026-01-01T00:05:01","updated_at":"2026-01-01T00:05:02","is_pinned":false},{"session_id":"first","title":"first message 1","created_at":"2026-01-01T00:04:01","updated_at":"2026-01-01T00:04:02","is_pinned":false}]
+2026-12-10 23:18:37,810 INFO 测试函数结束：test_multiple_pins_can_be_set_and_removed_independently
+2026-12-10 23:18:37,810 INFO ================================================================================
+
+2026-12-10 23:18:37,815 INFO ================================================================================
+2026-12-10 23:18:37,815 INFO 测试函数：ConversationMutationTests.test_mutations_require_a_valid_bearer_token
+2026-12-10 23:18:37,815 INFO 测试功能：缺少 JWT 或 JWT 无效时返回 401，原会话不被更改。
+2026-12-10 23:18:37,815 INFO --------------------------------------------------------------------------------
+2026-12-10 23:18:37,826 INFO 输入：PATCH /conversations/first/pin user=None params=None json={'is_pinned': True}
+2026-12-10 23:18:37,826 INFO 输出：HTTP 401 body={"detail":"Not authenticated"}
+2026-12-10 23:18:37,828 INFO 输入：DELETE /conversations/first user=None params=None json=None
+2026-12-10 23:18:37,828 INFO 输出：HTTP 401 body={"detail":"Not authenticated"}
+2026-12-10 23:18:37,839 INFO 输入：PATCH /conversations/first/pin user=None params=None json={'is_pinned': True}
+2026-12-10 23:18:37,839 INFO 输出：HTTP 401 body={"detail":"登录已过期或 Token 无效"}
+2026-12-10 23:18:37,846 INFO 输入：DELETE /conversations/first user=None params=None json=None
+2026-12-10 23:18:37,846 INFO 输出：HTTP 401 body={"detail":"登录已过期或 Token 无效"}
+2026-12-10 23:18:37,861 INFO 输入：GET /conversations user=1c9a9510-28ed-4a72-b8bc-998d71875e15 params=None json=None
+2026-12-10 23:18:37,861 INFO 输出：HTTP 200 body=[{"session_id":"newest","title":"newest message 1","created_at":"2026-01-01T00:03:01","updated_at":"2026-01-01T00:03:02","is_pinned":false},{"session_id":"second","title":"second message 1","created_at":"2026-01-01T00:02:01","updated_at":"2026-01-01T00:02:02","is_pinned":false},{"session_id":"first","title":"first message 1","created_at":"2026-01-01T00:01:01","updated_at":"2026-01-01T00:01:02","is_pinned":false}]
+2026-12-10 23:18:37,865 INFO 测试函数结束：test_mutations_require_a_valid_bearer_token
+2026-12-10 23:18:37,865 INFO ================================================================================
+
+2026-12-10 23:18:37,868 INFO ================================================================================
+2026-12-10 23:18:37,868 INFO 测试函数：ConversationMutationTests.test_new_message_only_updates_session_timestamp
+2026-12-10 23:18:37,868 INFO 测试功能：消息追加后刷新会话更新时间；置顶状态只出现在会话列表。
+2026-12-10 23:18:37,868 INFO --------------------------------------------------------------------------------
+2026-12-10 23:18:37,897 INFO 输入：PATCH /conversations/first/pin user=d79c4dee-5979-4675-ba50-8e87a24a57eb params=None json={'is_pinned': True}
+2026-12-10 23:18:37,897 INFO 输出：HTTP 204 body=
+2026-12-10 23:18:37,898 INFO 写入新消息：序号=3 created_at=2026-12-10 14:18:37
+2026-12-10 23:18:37,913 INFO 输入：GET /conversations/first/messages user=d79c4dee-5979-4675-ba50-8e87a24a57eb params=None json=None
+2026-12-10 23:18:37,915 INFO 输出：HTTP 200 body=[{"id":"d574f26b-537e-4309-a1b2-d6c1158f6903","user_id":"d79c4dee-5979-4675-ba50-8e87a24a57eb","role":0,"thread_id":"d79c4dee-5979-4675-ba50-8e87a24a57eb:first","session_seq":1,"content":"first message 1","price":null,"usage":null,"cache_hit":null,"is_deleted":false,"created_at":"2026-01-01T00:01:01"},{"id":"e01bddc3-9908-4c30-8e06-e944aef44f0a","user_id":"d79c4dee-5979-4675-ba50-8e87a24a57eb","role":1,"thread_id":"d79c4dee-5979-4675-ba50-8e87a24a57eb:first","session_seq":2,"content":"first message 2","price":null,"usage":null,"cache_hit":null,"is_deleted":false,"created_at":"2026-01-01T00:01:02"},{"id":"7fd4fc8f-30df-8165-67c8-49639104b117","user_id":"d79c4dee-5979-4675-ba50-8e87a24a57eb","role":0,"thread_id":"d79c4dee-5979-4675-ba50-8e87a24a57eb:first","session_seq":3,"content":"继续提问","price":null,"usage":null,"cache_hit":null,"is_deleted":false,"created_at":"2026-12-10T14:18:37"}]
+2026-12-10 23:18:37,928 INFO 输入：GET /conversations user=d79c4dee-5979-4675-ba50-8e87a24a57eb params=None json=None
+2026-12-10 23:18:37,928 INFO 输出：HTTP 200 body=[{"session_id":"first","title":"first message 1","created_at":"2026-01-01T00:01:01","updated_at":"2026-12-10T14:18:37","is_pinned":true},{"session_id":"newest","title":"newest message 1","created_at":"2026-01-01T00:03:01","updated_at":"2026-01-01T00:03:02","is_pinned":false},{"session_id":"second","title":"second message 1","created_at":"2026-01-01T00:02:01","updated_at":"2026-01-01T00:02:02","is_pinned":false}]
+2026-12-10 23:18:37,928 INFO 会话摘要：updated_at=2026-12-10 14:18:37 is_pinned=True
+2026-12-10 23:18:37,933 INFO 测试函数结束：test_new_message_only_updates_session_timestamp
+2026-12-10 23:18:37,933 INFO ================================================================================
+
+2026-12-10 23:18:37,938 INFO ================================================================================
+2026-12-10 23:18:37,938 INFO 测试函数：ConversationMutationTests.test_rename_validates_title_and_conversation_owner
+2026-12-10 23:18:37,938 INFO 测试功能：非法标题、伪造用户 ID 和试图改他人会话都被拒绝。
+2026-12-10 23:18:37,938 INFO --------------------------------------------------------------------------------
+2026-12-10 23:18:37,966 INFO 输入：PATCH /conversations/first/title user=30d16c0f-e2f5-449f-8581-4277593bf3b2 params=None json={}
+2026-12-10 23:18:37,966 INFO 输出：HTTP 422 body={"detail":[{"type":"missing","loc":["body","title"],"msg":"Field required","input":{}}]}
+2026-12-10 23:18:37,980 INFO 输入：PATCH /conversations/first/title user=30d16c0f-e2f5-449f-8581-4277593bf3b2 params=None json={'title': '  '}
+2026-12-10 23:18:37,980 INFO 输出：HTTP 422 body={"detail":[{"type":"string_too_short","loc":["body","title"],"msg":"String should have at least 1 character","input":"  ","ctx":{"min_length":1}}]}
+2026-12-10 23:18:37,988 INFO 输入：PATCH /conversations/first/title user=30d16c0f-e2f5-449f-8581-4277593bf3b2 params=None json={'title': '长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长'}
+2026-12-10 23:18:37,988 INFO 输出：HTTP 422 body={"detail":[{"type":"string_too_long","loc":["body","title"],"msg":"String should have at most 80 characters","input":"长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长","ctx":{"max_length":80}}]}
+2026-12-10 23:18:38,007 INFO 输入：PATCH /conversations/first/title user=30d16c0f-e2f5-449f-8581-4277593bf3b2 params=None json={'title': '名称\x00末尾'}
+2026-12-10 23:18:38,007 INFO 输出：HTTP 422 body={"detail":[{"type":"string_pattern_mismatch","loc":["body","title"],"msg":"String should match pattern '^[^\\x00]+$'","input":"名称\u0000末尾","ctx":{"pattern":"^[^\\x00]+$"}}]}
+2026-12-10 23:18:38,020 INFO 输入：PATCH /conversations/first/title user=30d16c0f-e2f5-449f-8581-4277593bf3b2 params=None json={'title': '新标题', 'user_id': '4b9bf9ce-c074-4156-9f19-29412906e71c'}
+2026-12-10 23:18:38,020 INFO 输出：HTTP 422 body={"detail":[{"type":"extra_forbidden","loc":["body","user_id"],"msg":"Extra inputs are not permitted","input":"4b9bf9ce-c074-4156-9f19-29412906e71c"}]}
+2026-12-10 23:18:38,038 INFO 输入：PATCH /conversations/private/title user=30d16c0f-e2f5-449f-8581-4277593bf3b2 params={'user_id': '4b9bf9ce-c074-4156-9f19-29412906e71c'} json={'title': '不应改名'}
+2026-12-10 23:18:38,038 INFO 输出：HTTP 404 body={"detail":"会话不存在"}
+2026-12-10 23:18:38,048 INFO 输入：PATCH /conversations/4b9bf9ce-c074-4156-9f19-29412906e71c:private/title user=30d16c0f-e2f5-449f-8581-4277593bf3b2 params={'user_id': '4b9bf9ce-c074-4156-9f19-29412906e71c'} json={'title': '不应改名'}
+2026-12-10 23:18:38,048 INFO 输出：HTTP 404 body={"detail":"会话不存在"}
+2026-12-10 23:18:38,048 INFO 输入：PATCH /conversations/first/title user=None params=None json={'title': '匿名改名'}
+2026-12-10 23:18:38,048 INFO 输出：HTTP 401 body={"detail":"Not authenticated"}
+2026-12-10 23:18:38,066 INFO 输入：PATCH /conversations/first/title user=30d16c0f-e2f5-449f-8581-4277593bf3b2 params={'user_id': '4b9bf9ce-c074-4156-9f19-29412906e71c'} json={'title': '属于我的标题'}
+2026-12-10 23:18:38,066 INFO 输出：HTTP 204 body=
+2026-12-10 23:18:38,080 INFO 输入：GET /conversations user=4b9bf9ce-c074-4156-9f19-29412906e71c params=None json=None
+2026-12-10 23:18:38,080 INFO 输出：HTTP 200 body=[{"session_id":"private","title":"private message 1","created_at":"2026-01-01T00:05:01","updated_at":"2026-01-01T00:05:02","is_pinned":false},{"session_id":"first","title":"first message 1","created_at":"2026-01-01T00:04:01","updated_at":"2026-01-01T00:04:02","is_pinned":false}]
+2026-12-10 23:18:38,084 INFO 测试函数结束：test_rename_validates_title_and_conversation_owner
+2026-12-10 23:18:38,084 INFO ================================================================================
+
+2026-12-10 23:18:38,088 INFO ================================================================================
+2026-12-10 23:18:38,088 INFO 测试函数：ConversationMutationTests.test_soft_delete_hides_history_and_prevents_reactivation
+2026-12-10 23:18:38,088 INFO 测试功能：删除后隐藏会话及历史，保留数据库行，并拒绝重复变更、继续聊天和恢复审批。
+2026-12-10 23:18:38,088 INFO --------------------------------------------------------------------------------
+2026-12-10 23:18:38,110 INFO 输入：PATCH /conversations/first/pin user=c85b4837-bd83-426a-8e04-1e1289a3c5e9 params=None json={'is_pinned': True}
+2026-12-10 23:18:38,110 INFO 输出：HTTP 204 body=
+2026-12-10 23:18:38,123 INFO 输入：DELETE /conversations/first user=c85b4837-bd83-426a-8e04-1e1289a3c5e9 params=None json=None
+2026-12-10 23:18:38,123 INFO 输出：HTTP 204 body=
+2026-12-10 23:18:38,142 INFO 输入：GET /conversations user=c85b4837-bd83-426a-8e04-1e1289a3c5e9 params=None json=None
+2026-12-10 23:18:38,142 INFO 输出：HTTP 200 body=[{"session_id":"newest","title":"newest message 1","created_at":"2026-01-01T00:03:01","updated_at":"2026-01-01T00:03:02","is_pinned":false},{"session_id":"second","title":"second message 1","created_at":"2026-01-01T00:02:01","updated_at":"2026-01-01T00:02:02","is_pinned":false}]
+2026-12-10 23:18:38,157 INFO 输入：GET /conversations/first/messages user=c85b4837-bd83-426a-8e04-1e1289a3c5e9 params=None json=None
+2026-12-10 23:18:38,157 INFO 输出：HTTP 200 body=[]
+2026-12-10 23:18:38,171 INFO 输入：DELETE /conversations/first user=c85b4837-bd83-426a-8e04-1e1289a3c5e9 params=None json=None
+2026-12-10 23:18:38,171 INFO 输出：HTTP 404 body={"detail":"会话不存在"}
+2026-12-10 23:18:38,182 INFO 输入：PATCH /conversations/first/pin user=c85b4837-bd83-426a-8e04-1e1289a3c5e9 params=None json={'is_pinned': True}
+2026-12-10 23:18:38,182 INFO 输出：HTTP 404 body={"detail":"会话不存在"}
+2026-12-10 23:18:38,198 INFO 输入：PATCH /conversations/first/title user=c85b4837-bd83-426a-8e04-1e1289a3c5e9 params=None json={'title': '已删除'}
+2026-12-10 23:18:38,198 INFO 输出：HTTP 404 body={"detail":"会话不存在"}
+2026-12-10 23:18:38,210 INFO 输入：GET /conversations/first/messages user=1b9a158d-b26e-47cf-8533-04232cf1abee params=None json=None
+2026-12-10 23:18:38,210 INFO 输出：HTTP 200 body=[{"id":"fed7610a-2879-466c-9b5b-e141bea0d25c","user_id":"1b9a158d-b26e-47cf-8533-04232cf1abee","role":0,"thread_id":"1b9a158d-b26e-47cf-8533-04232cf1abee:first","session_seq":1,"content":"first message 1","price":null,"usage":null,"cache_hit":null,"is_deleted":false,"created_at":"2026-01-01T00:04:01"},{"id":"c29a2b66-3130-413f-b0ae-21d212e23645","user_id":"1b9a158d-b26e-47cf-8533-04232cf1abee","role":1,"thread_id":"1b9a158d-b26e-47cf-8533-04232cf1abee:first","session_seq":2,"content":"first message 2","price":null,"usage":null,"cache_hit":null,"is_deleted":false,"created_at":"2026-01-01T00:04:02"}]
+2026-12-10 23:18:38,211 INFO 软删除结果：thread_id=c85b4837-bd83-426a-8e04-1e1289a3c5e9:first；会话 is_deleted=True is_pinned=False；消息 is_deleted=[True, True]
+2026-12-10 23:18:38,222 INFO 输入：GET /chat/stream/first user=c85b4837-bd83-426a-8e04-1e1289a3c5e9 params={'question': '继续'} json=None
+2026-12-10 23:18:38,222 INFO 输出：HTTP 404 body={"detail":"会话不存在"}
+2026-12-10 23:18:38,245 INFO 输入：POST /chat/stream/first/resume user=c85b4837-bd83-426a-8e04-1e1289a3c5e9 params=None json={'interrupt_id': 'pending', 'decision': 'approve'}
+2026-12-10 23:18:38,245 INFO 输出：HTTP 404 body={"detail":"会话不存在"}
+2026-12-10 23:18:38,248 INFO 测试函数结束：test_soft_delete_hides_history_and_prevents_reactivation
+2026-12-10 23:18:38,248 INFO ================================================================================
+
+2026-12-10 23:18:38,248 INFO ================================================================================
+2026-12-10 23:18:38,248 INFO 测试函数：ConversationServiceBoundaryTests.test_empty_and_overlong_session_ids_are_rejected_before_query
+2026-12-10 23:18:38,248 INFO 测试功能：空白和组合后超长的会话 ID 必须在查询数据库前拒绝。
+2026-12-10 23:18:38,248 INFO --------------------------------------------------------------------------------
+2026-12-10 23:18:38,248 INFO 输入：user_id=9ca6488e-bbc9-4681-a1bb-6a2ebbe64836 session_id_length=0；输出：HTTP 422 detail=session_id 不能为空
+2026-12-10 23:18:38,248 INFO 输入：user_id=9ca6488e-bbc9-4681-a1bb-6a2ebbe64836 session_id_length=3；输出：HTTP 422 detail=session_id 不能为空
+2026-12-10 23:18:38,248 INFO 输入：user_id=9ca6488e-bbc9-4681-a1bb-6a2ebbe64836 session_id_length=255；输出：HTTP 422 detail=user_id 与 session_id 组合后的 thread_id 不能超过 255 个字符
+2026-12-10 23:18:38,248 INFO 测试函数结束：test_empty_and_overlong_session_ids_are_rejected_before_query
+2026-12-10 23:18:38,248 INFO ================================================================================
+
+2026-12-10 23:18:38,260 INFO ================================================================================
+2026-12-10 23:18:38,260 INFO 测试函数：ConversationServiceBoundaryTests.test_list_sessions_drops_rows_outside_authenticated_user_prefix
+2026-12-10 23:18:38,260 INFO 测试功能：会话列表不得返回前缀不属于当前用户的记录。
+2026-12-10 23:18:38,260 INFO --------------------------------------------------------------------------------
+2026-12-10 23:18:38,263 INFO 输入：authenticated_user_id=912e2158-7740-411b-a3df-dde38b50916a；Mapper 返回 thread_id=['912e2158-7740-411b-a3df-dde38b50916a:owned-session', '166e314c-2207-4697-8184-847e418b8ccf:private-session', '912e2158-7740-411b-a3df-dde38b50916a:']
+2026-12-10 23:18:38,263 INFO 输出：会话 ID=['owned-session']
+2026-12-10 23:18:38,263 INFO 测试函数结束：test_list_sessions_drops_rows_outside_authenticated_user_prefix
+2026-12-10 23:18:38,263 INFO ================================================================================
+
+2026-12-10 23:18:38,271 INFO ================================================================================
+2026-12-10 23:18:38,271 INFO 测试函数：ConversationServiceBoundaryTests.test_session_id_from_another_user_is_prefixed_with_authenticated_user
+2026-12-10 23:18:38,271 INFO 测试功能：伪造他人会话 ID 时，只能组合出当前用户的 thread_id。
+2026-12-10 23:18:38,271 INFO --------------------------------------------------------------------------------
+2026-12-10 23:18:38,273 INFO 输入：authenticated_user_id=09c7a630-6ccb-4309-a836-5255ea7f8c37 forged_session_id=90fcd889-eecc-46d4-8bab-ad29030184c9:5ee87c30-6782-4678-9144-33f721c4a23d
+2026-12-10 23:18:38,273 INFO 输出：mapper.list_messages 调用=call(UUID('09c7a630-6ccb-4309-a836-5255ea7f8c37'), '09c7a630-6ccb-4309-a836-5255ea7f8c37:90fcd889-eecc-46d4-8bab-ad29030184c9:5ee87c30-6782-4678-9144-33f721c4a23d')；返回消息数=0
+2026-12-10 23:18:38,275 INFO 测试函数结束：test_session_id_from_another_user_is_prefixed_with_authenticated_user
+2026-12-10 23:18:38,275 INFO ================================================================================
+
+2026-12-10 23:18:38,282 INFO ========== 会话权限与边界测试结束 ==========

@@ -48,6 +48,18 @@ function safeJsonStringify(value: unknown, space?: number): string {
   )
 }
 
+const runModeLabel = computed(() => {
+  const summary = props.runSummary
+  if (!summary) return ''
+  if (summary.mode === 'approval_resume') return '审批恢复 SSE'
+  return summary.isReconnect ? '游标自动续传' : 'MQ 队列 SSE'
+})
+
+function formatKeepaliveTime(ts: number | null): string {
+  if (!ts) return ''
+  return `最近心跳：${new Date(ts).toLocaleTimeString('zh-CN', { hour12: false })}`
+}
+
 const displayEvents = computed<DisplayLogItem[]>(() => {
   if (!mergeTextDeltas.value) {
     return props.rawEvents.map((item) => ({
@@ -180,11 +192,29 @@ const langchainStateSnapshot = computed(() => {
           {{ runSummary.authHeader || '未携带 Token' }}
         </code>
       </div>
+      <div v-if="runSummary.lastEventId" class="summary-row">
+        <span class="summary-label">SSE 游标 (Last-Event-ID)</span>
+        <code class="summary-url">{{ runSummary.lastEventId }}</code>
+      </div>
       <div class="summary-metrics">
+        <span class="metric-pill mode-pill">{{ runModeLabel }}</span>
         <span class="metric-pill" :class="`state-${runSummary.status}`">
           {{ runSummary.status }}
         </span>
+        <span v-if="runSummary.reconnectAttempt" class="metric-text keepalive-text">
+          自动重连 {{ runSummary.reconnectAttempt }} 次
+        </span>
+        <span v-if="runSummary.httpStatus" class="metric-pill http-err-pill">
+          HTTP {{ runSummary.httpStatus }}
+        </span>
         <span class="metric-text">事件 {{ runSummary.eventCount }}</span>
+        <span
+          v-if="runSummary.keepaliveCount > 0"
+          class="metric-text keepalive-text"
+          :title="formatKeepaliveTime(runSummary.lastKeepaliveAt)"
+        >
+          保活心跳 {{ runSummary.keepaliveCount }}
+        </span>
         <span class="metric-text">文本块 {{ runSummary.textChunkCount }}</span>
         <span v-if="runSummary.imageCount > 0" class="metric-text">图片 {{ runSummary.imageCount }}</span>
         <span class="metric-text">工具 {{ runSummary.toolCallCount }}</span>
@@ -375,6 +405,11 @@ const langchainStateSnapshot = computed(() => {
   color: #93c5fd;
 }
 
+.metric-pill.state-reconnecting {
+  background: rgba(245, 158, 11, 0.25);
+  color: #fcd34d;
+}
+
 .metric-pill.state-completed {
   background: rgba(22, 163, 74, 0.25);
   color: #86efac;
@@ -390,8 +425,27 @@ const langchainStateSnapshot = computed(() => {
   color: #fca5a5;
 }
 
+.metric-pill.state-aborted {
+  background: rgba(148, 163, 184, 0.25);
+  color: #cbd5e1;
+}
+
+.metric-pill.mode-pill {
+  background: rgba(56, 189, 248, 0.16);
+  color: #7dd3fc;
+}
+
+.metric-pill.http-err-pill {
+  background: rgba(239, 68, 68, 0.22);
+  color: #fca5a5;
+}
+
 .metric-text {
   color: #cbd5e1;
+}
+
+.keepalive-text {
+  color: #86efac;
 }
 
 .inspector-toolbar {

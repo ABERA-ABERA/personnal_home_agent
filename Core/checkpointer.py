@@ -23,6 +23,8 @@ def build_thread_id(user_id: UUID | str, session_id: str) -> str:
         raise ValueError("user_id 不能为空")
     if not isinstance(session_id, str) or not session_id.strip():
         raise ValueError("session_id 不能为空")
+    if "\x00" in session_id:
+        raise ValueError("session_id 不能包含空字符")
 
     thread_id = f"{user_key}:{session_id}"
     if len(thread_id) > 255:

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { MessageSquare, Plus, RefreshCw, Trash2 } from 'lucide-vue-next'
+import { nextTick, ref } from 'vue'
+import { Check, MessageSquare, Pencil, Pin, PinOff, Plus, RefreshCw, Trash2, X } from 'lucide-vue-next'
 
 export interface ConversationItem {
   id: string
@@ -7,6 +8,7 @@ export interface ConversationItem {
   createdAt: number
   updatedAt?: number
   isDraft?: boolean
+  isPinned?: boolean
 }
 
 defineProps<{
@@ -15,14 +17,48 @@ defineProps<{
   disabled: boolean
   loading?: boolean
   error?: string | null
+  busyId?: string | null
 }>()
 
 const emit = defineEmits<{
   select: [id: string]
   create: []
   remove: [id: string]
+  togglePin: [id: string]
+  rename: [id: string, title: string]
   refresh: []
 }>()
+
+const editingId = ref<string | null>(null)
+const editingTitle = ref('')
+const renameInputRef = ref<HTMLInputElement[] | HTMLInputElement | null>(null)
+
+async function startRename(conv: ConversationItem): Promise<void> {
+  if (conv.isDraft) return
+  editingId.value = conv.id
+  editingTitle.value = conv.title
+  await nextTick()
+  const target = Array.isArray(renameInputRef.value)
+    ? renameInputRef.value[0]
+    : renameInputRef.value
+  target?.focus()
+  target?.select()
+}
+
+function cancelRename(): void {
+  editingId.value = null
+  editingTitle.value = ''
+}
+
+function commitRename(conv: ConversationItem): void {
+  const next = editingTitle.value.replace(/\0/g, '').trim()
+  if (!next || next === conv.title) {
+    cancelRename()
+    return
+  }
+  emit('rename', conv.id, next.slice(0, 80))
+  cancelRename()
+}
 
 function formatTimeLabel(conv: ConversationItem): string {
   if (conv.isDraft) return '未发送'
@@ -67,20 +103,60 @@ function formatTimeLabel(conv: ConversationItem): string {
       正在加载历史会话...
     </div>
 
+    <div v-else-if="!loading && conversations.length === 0" class="sidebar-empty">
+      暂无历史会话，点击「新建对话」开始
+    </div>
+
     <div v-else class="conv-list">
       <div
         v-for="conv in conversations"
         :key="conv.id"
         class="conv-item"
-        :class="{ active: conv.id === activeId, disabled }"
-        @click="!disabled && emit('select', conv.id)"
+        :class="{ active: conv.id === activeId, pinned: Boolean(conv.isPinned), disabled }"
+        @click="!disabled && editingId !== conv.id && emit('select', conv.id)"
       >
         <div class="conv-icon">
-          <MessageSquare :size="14" />
+          <Pin v-if="conv.isPinned" :size="14" />
+          <MessageSquare v-else :size="14" />
         </div>
         <div class="conv-info">
-          <div class="conv-title-row">
-            <div class="conv-title" :title="conv.title">{{ conv.title }}</div>
+          <div v-if="editingId === conv.id" class="rename-row" @click.stop>
+            <input
+              ref="renameInputRef"
+              v-model="editingTitle"
+              type="text"
+              class="rename-input"
+              maxlength="80"
+              placeholder="输入会话名称"
+              @keydown.enter.prevent="commitRename(conv)"
+              @keydown.esc.prevent="cancelRename"
+            />
+            <button
+              type="button"
+              class="rename-confirm-btn"
+              title="保存名称 (Enter)"
+              @click.stop="commitRename(conv)"
+            >
+              <Check :size="13" />
+            </button>
+            <button
+              type="button"
+              class="rename-cancel-btn"
+              title="取消 (Esc)"
+              @click.stop="cancelRename"
+            >
+              <X :size="13" />
+            </button>
+          </div>
+          <div v-else class="conv-title-row">
+            <div
+              class="conv-title"
+              :title="conv.title"
+              @dblclick.stop="!disabled && !conv.isDraft && busyId !== conv.id && startRename(conv)"
+            >
+              {{ conv.title }}
+            </div>
+            <span v-if="conv.isPinned" class="pin-tag">置顶</span>
             <span class="conv-badge" :class="{ draft: conv.isDraft }">
               {{ formatTimeLabel(conv) }}
             </span>
@@ -89,15 +165,37 @@ function formatTimeLabel(conv: ConversationItem): string {
             {{ conv.id }}
           </div>
         </div>
-        <button
-          type="button"
-          class="delete-btn"
-          title="删除此对话"
-          :disabled="disabled"
-          @click.stop="emit('remove', conv.id)"
-        >
-          <Trash2 :size="13" />
-        </button>
+        <div v-if="editingId !== conv.id" class="conv-actions">
+          <button
+            type="button"
+            class="action-icon-btn rename-btn"
+            :title="conv.isDraft ? '发送首条消息后可重命名' : '重命名会话'"
+            :disabled="disabled || Boolean(conv.isDraft) || busyId === conv.id"
+            @click.stop="startRename(conv)"
+          >
+            <Pencil :size="13" />
+          </button>
+          <button
+            type="button"
+            class="action-icon-btn pin-btn"
+            :class="{ pinned: conv.isPinned }"
+            :title="conv.isDraft ? '发送首条消息后可置顶' : conv.isPinned ? '取消置顶' : '置顶会话'"
+            :disabled="disabled || Boolean(conv.isDraft) || busyId === conv.id"
+            @click.stop="emit('togglePin', conv.id)"
+          >
+            <PinOff v-if="conv.isPinned" :size="13" />
+            <Pin v-else :size="13" />
+          </button>
+          <button
+            type="button"
+            class="action-icon-btn delete-btn"
+            :title="conv.isDraft ? '删除未发送草稿' : '删除此会话'"
+            :disabled="disabled || busyId === conv.id"
+            @click.stop="emit('remove', conv.id)"
+          >
+            <Trash2 :size="13" />
+          </button>
+        </div>
       </div>
     </div>
   </aside>
@@ -193,10 +291,12 @@ function formatTimeLabel(conv: ConversationItem): string {
   font-size: 11.5px;
 }
 
-.sidebar-loading {
-  padding: 18px 12px;
+.sidebar-loading,
+.sidebar-empty {
+  padding: 20px 14px;
   text-align: center;
   font-size: 12px;
+  line-height: 1.5;
   color: var(--text-muted);
 }
 
@@ -220,11 +320,20 @@ function formatTimeLabel(conv: ConversationItem): string {
   transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
+.conv-item.pinned {
+  background: #f3f6fb;
+}
+
 .conv-item:hover:not(.disabled) {
   background: var(--bg-app);
 }
 
-.conv-item.active {
+.conv-item.pinned:hover:not(.disabled) {
+  background: #eaf0f9;
+}
+
+.conv-item.active,
+.conv-item.pinned.active {
   background: var(--brand-soft);
   border-color: #bfdbfe;
 }
@@ -240,6 +349,7 @@ function formatTimeLabel(conv: ConversationItem): string {
   flex-shrink: 0;
 }
 
+.conv-item.pinned .conv-icon,
 .conv-item.active .conv-icon {
   color: var(--brand-primary);
 }
@@ -257,12 +367,24 @@ function formatTimeLabel(conv: ConversationItem): string {
 }
 
 .conv-title {
+  flex: 1;
+  min-width: 0;
   font-size: 13px;
   font-weight: 600;
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.pin-tag {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--brand-soft);
+  color: var(--brand-primary);
 }
 
 .conv-badge {
@@ -290,7 +412,63 @@ function formatTimeLabel(conv: ConversationItem): string {
   text-overflow: ellipsis;
 }
 
-.delete-btn {
+.rename-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.rename-input {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--brand-primary);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.rename-confirm-btn,
+.rename-cancel-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.rename-confirm-btn {
+  color: var(--brand-primary);
+}
+
+.rename-confirm-btn:hover {
+  background: var(--brand-soft);
+}
+
+.rename-cancel-btn {
+  color: var(--text-muted);
+}
+
+.rename-cancel-btn:hover {
+  background: var(--bg-muted);
+  color: var(--text-primary);
+}
+
+.conv-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.action-icon-btn {
   opacity: 0;
   display: inline-flex;
   align-items: center;
@@ -303,19 +481,36 @@ function formatTimeLabel(conv: ConversationItem): string {
   color: var(--text-muted);
   cursor: pointer;
   flex-shrink: 0;
+  transition: opacity 0.15s ease, background-color 0.15s ease, color 0.15s ease;
 }
 
-.conv-item:hover .delete-btn,
-.conv-item.active .delete-btn {
+.conv-item:hover .action-icon-btn,
+.conv-item.active .action-icon-btn,
+.action-icon-btn.pin-btn.pinned {
   opacity: 1;
 }
 
-.delete-btn:hover:not(:disabled) {
+.action-icon-btn.rename-btn:hover:not(:disabled) {
+  background: var(--bg-muted);
+  color: var(--text-primary);
+}
+
+.action-icon-btn.pin-btn.pinned {
+  color: var(--brand-primary);
+}
+
+.action-icon-btn.pin-btn:hover:not(:disabled) {
+  background: var(--brand-soft);
+  color: var(--brand-primary);
+}
+
+.action-icon-btn.delete-btn:hover:not(:disabled) {
   background: var(--danger-soft);
   color: var(--danger);
 }
 
-.delete-btn:disabled {
+.action-icon-btn:disabled {
+  opacity: 0.35;
   cursor: not-allowed;
 }
 </style>

@@ -21,16 +21,21 @@ import type {
   ConversationSessionRecord,
 } from '../types/conversation'
 import {
+  deleteConversation,
   fetchConversationMessages,
   fetchConversations,
   normalizeImageBlockRecord,
   parseStoredMessageContent,
+  renameConversation,
+  setConversationPinned,
 } from '../api/conversations'
 
 export interface FastApiSseTransportCallbacks {
   getEndpointUrl: () => string
   getUserId?: () => string | null
   getAuthToken?: () => string | null
+  reconnectBaseDelayMs?: number
+  maxReconnectAttempts?: number
   onUnauthorized?: (detail?: string) => void
   onRawEvent?: (item: RawSseLogItem) => void
   onRunUpdate?: (summary: StreamRunSummary) => void
@@ -144,6 +149,11 @@ export class FastApiSseTransport implements AgentServerAdapter {
   private historyByThread = new Map<string, StoredMessage[]>()
   private pendingInterruptByThread = new Map<string, { id: string; value: unknown }>()
   private sessionSeqByThread = new Map<string, number>()
+  private pendingResumeByThread = new Map<
+    string,
+    { question: string; lastEventId?: string | null; syncHistoryOnComplete?: boolean }
+  >()
+  private lastEventIdByThread = new Map<string, string>()
 
   constructor(callbacks: FastApiSseTransportCallbacks) {
     this.callbacks = callbacks
@@ -159,11 +169,11 @@ export class FastApiSseTransport implements AgentServerAdapter {
     }
   }
 
-  async listConversations(): Promise<ConversationSessionRecord[]> {
+  private async withAuthorizedToken<T>(operation: (token: string) => Promise<T>): Promise<T> {
     const token = this.callbacks.getAuthToken?.()?.trim()
     if (!token) throw new Error('登录状态无效，请重新登录')
     try {
-      return await fetchConversations(token)
+      return await operation(token)
     } catch (error) {
       if ((error as { status?: number }).status === 401) {
         this.callbacks.onUnauthorized?.(error instanceof Error ? error.message : '登录已过期或 Token 无效')
@@ -172,18 +182,14 @@ export class FastApiSseTransport implements AgentServerAdapter {
     }
   }
 
+  async listConversations(): Promise<ConversationSessionRecord[]> {
+    return await this.withAuthorizedToken((token) => fetchConversations(token))
+  }
+
   async loadConversationHistory(sessionId: string): Promise<void> {
-    const token = this.callbacks.getAuthToken?.()?.trim()
-    if (!token) throw new Error('登录状态无效，请重新登录')
-    let records: ConversationMessageRecord[]
-    try {
-      records = await fetchConversationMessages(sessionId, token)
-    } catch (error) {
-      if ((error as { status?: number }).status === 401) {
-        this.callbacks.onUnauthorized?.(error instanceof Error ? error.message : '登录已过期或 Token 无效')
-      }
-      throw error
-    }
+    const records: ConversationMessageRecord[] = await this.withAuthorizedToken((token) =>
+      fetchConversationMessages(sessionId, token),
+    )
 
     const messages: StoredMessage[] = records.map((record) => {
       const meta: ConversationMessageMeta = {
@@ -195,7 +201,6 @@ export class FastApiSseTransport implements AgentServerAdapter {
         price: record.price,
         usage: record.usage,
         cache_hit: record.cache_hit,
-        is_pinned: record.is_pinned,
         is_deleted: record.is_deleted,
         created_at: record.created_at,
       }
@@ -216,6 +221,19 @@ export class FastApiSseTransport implements AgentServerAdapter {
       sessionId,
       records.reduce((max, record) => Math.max(max, record.session_seq), 0),
     )
+  }
+
+  async setConversationPinned(sessionId: string, isPinned: boolean): Promise<void> {
+    await this.withAuthorizedToken((token) => setConversationPinned(sessionId, isPinned, token))
+  }
+
+  async renameConversation(sessionId: string, title: string): Promise<void> {
+    await this.withAuthorizedToken((token) => renameConversation(sessionId, title, token))
+  }
+
+  async deleteConversation(sessionId: string): Promise<void> {
+    await this.withAuthorizedToken((token) => deleteConversation(sessionId, token))
+    this.resetConversation(sessionId)
   }
 
   private getThreadHistory(threadId = this._threadId): StoredMessage[] {
@@ -242,6 +260,35 @@ export class FastApiSseTransport implements AgentServerAdapter {
     this.historyByThread.delete(threadId)
     this.pendingInterruptByThread.delete(threadId)
     this.sessionSeqByThread.delete(threadId)
+    this.pendingResumeByThread.delete(threadId)
+    this.lastEventIdByThread.delete(threadId)
+  }
+
+  prepareAutoResume(
+    sessionId: string,
+    params: { question: string; lastEventId?: string | null; syncHistoryOnComplete?: boolean },
+  ): boolean {
+    const trimmed = params.question.trim()
+    if (!trimmed || trimmed.includes('\0')) return false
+    const resolvedCursor = params.lastEventId ?? this.lastEventIdByThread.get(sessionId) ?? null
+    this.eventBufferByThread.delete(sessionId)
+    this.pendingResumeByThread.set(sessionId, {
+      question: trimmed,
+      lastEventId: resolvedCursor,
+      syncHistoryOnComplete: Boolean(params.syncHistoryOnComplete),
+    })
+    return true
+  }
+
+  private buildStreamBasePath(targetThreadId: string): { basePath: string; existingQuery: string } {
+    const rawEndpoint = this.callbacks.getEndpointUrl().trim() || '/chat/stream'
+    const [basePathPart, existingQuery = ''] = rawEndpoint.split('?')
+    const normalizedBase = basePathPart.replace(/\/+$/, '')
+    const encodedStreamId = encodeURIComponent(targetThreadId)
+    const basePath = normalizedBase.includes('{streamid}')
+      ? normalizedBase.replace('{streamid}', encodedStreamId)
+      : `${normalizedBase}/${encodedStreamId}`
+    return { basePath, existingQuery }
   }
 
   private nextSessionSeq(threadId: string): number {
@@ -269,7 +316,6 @@ export class FastApiSseTransport implements AgentServerAdapter {
       price: null,
       usage: null,
       cache_hit: null,
-      is_pinned: false,
       is_deleted: false,
       created_at: new Date().toISOString(),
     }
@@ -364,43 +410,52 @@ export class FastApiSseTransport implements AgentServerAdapter {
 
     const targetThreadId = this._threadId
     if (this.pendingInterruptByThread.has(targetThreadId)) {
+      this.pendingResumeByThread.delete(targetThreadId)
       return { type: 'error', id: command.id, error: 'invalid_argument', message: '请先处理待审批的操作' }
     }
     this.abortActiveRun()
     const threadHistory = this.getThreadHistory(targetThreadId)
     const runId = crypto.randomUUID()
+    const resumeSpec = this.pendingResumeByThread.get(targetThreadId)
+    this.pendingResumeByThread.delete(targetThreadId)
     const inputMessages = extractSubmittedMessages(command.params.input)
-    for (const msg of inputMessages) {
-      if (!threadHistory.some((existing) => existing.id === msg.id)) {
-        const meta = this.createDefaultMeta(msg.id, 0, targetThreadId)
-        msg.additional_kwargs = {
-          ...(msg.additional_kwargs ?? {}),
-          conversation_message: meta,
-        }
-        threadHistory.push(msg)
-        this.callbacks.onMessageMeta?.(msg.id, meta)
-      }
-    }
-
-    const question = extractQuestionText(inputMessages)
-    if (!question) {
+    const isResume = Boolean(resumeSpec && inputMessages.length === 0)
+    const question = isResume ? resumeSpec!.question : extractQuestionText(inputMessages)
+    if (!question || question.includes('\0')) {
       return {
         type: 'error',
         id: command.id,
         error: 'invalid_argument',
-        message: '请输入有效的问题内容',
+        message: '问题不能为空或包含空字符',
       }
     }
 
-    const rawEndpoint = this.callbacks.getEndpointUrl().trim() || '/chat/stream'
-    const [basePathPart, existingQuery] = rawEndpoint.split('?')
-    const normalizedBase = basePathPart.replace(/\/+$/, '')
-    const encodedStreamId = encodeURIComponent(targetThreadId)
-    const pathWithStreamId = normalizedBase.includes('{streamid}')
-      ? normalizedBase.replace('{streamid}', encodedStreamId)
-      : `${normalizedBase}/${encodedStreamId}`
+    const submittedHumanIds: string[] = []
+    if (!isResume) {
+      this.lastEventIdByThread.delete(targetThreadId)
+      for (const msg of inputMessages) {
+        if (typeof msg.content === 'string') {
+          msg.content = msg.content.trim()
+        }
+        if (!threadHistory.some((existing) => existing.id === msg.id)) {
+          const meta = this.createDefaultMeta(msg.id, 0, targetThreadId)
+          msg.additional_kwargs = {
+            ...(msg.additional_kwargs ?? {}),
+            conversation_message: meta,
+          }
+          threadHistory.push(msg)
+          submittedHumanIds.push(msg.id)
+          this.callbacks.onMessageMeta?.(msg.id, meta)
+        }
+      }
+    }
+
+    const initialLastEventId = isResume ? (resumeSpec?.lastEventId ?? null) : null
+    const { basePath, existingQuery } = this.buildStreamBasePath(targetThreadId)
     const queryPrefix = existingQuery ? `${existingQuery}&` : ''
-    const requestUrl = `${pathWithStreamId}?${queryPrefix}question=${encodeURIComponent(question)}`
+    const requestUrl = initialLastEventId
+      ? `${basePath}${existingQuery ? `?${existingQuery}` : ''}`
+      : `${basePath}?${queryPrefix}question=${encodeURIComponent(question)}`
 
     const controller = new AbortController()
     this.abortController = controller
@@ -414,6 +469,9 @@ export class FastApiSseTransport implements AgentServerAdapter {
       question,
       requestUrl,
       authHeader,
+      mode: 'queued_chat',
+      isReconnect: Boolean(initialLastEventId),
+      queued: false,
       status: 'streaming',
       startedAt,
       endedAt: null,
@@ -421,6 +479,13 @@ export class FastApiSseTransport implements AgentServerAdapter {
       textChunkCount: 0,
       imageCount: 0,
       toolCallCount: 0,
+      keepaliveCount: 0,
+      lastKeepaliveAt: null,
+      lastEventId: initialLastEventId,
+      reconnectAttempt: 0,
+      needsHistorySync: Boolean(resumeSpec?.syncHistoryOnComplete),
+      httpStatus: null,
+      errorMessage: null,
     }
     this.callbacks.onRunUpdate?.({ ...summary })
 
@@ -443,7 +508,17 @@ export class FastApiSseTransport implements AgentServerAdapter {
     }, targetThreadId)
 
     // Fire and stream SSE in background so run.start resolves immediately with run_id
-    void this.consumeSseStream(requestUrl, runId, targetThreadId, startedAt, summary, controller.signal, authHeader)
+    void this.consumeSseStream(
+      requestUrl,
+      runId,
+      targetThreadId,
+      startedAt,
+      summary,
+      controller.signal,
+      authHeader,
+      undefined,
+      { submittedHumanIds, initialLastEventId, basePath, existingQuery },
+    )
 
     return {
       type: 'success',
@@ -461,14 +536,8 @@ export class FastApiSseTransport implements AgentServerAdapter {
     }
     this.abortActiveRun()
     const runId = crypto.randomUUID()
-    const rawEndpoint = this.callbacks.getEndpointUrl().trim() || '/chat/stream'
-    const [basePathPart, existingQuery] = rawEndpoint.split('?')
-    const normalizedBase = basePathPart.replace(/\/+$/, '')
-    const encodedStreamId = encodeURIComponent(targetThreadId)
-    const pathWithStreamId = normalizedBase.includes('{streamid}')
-      ? normalizedBase.replace('{streamid}', encodedStreamId)
-      : `${normalizedBase}/${encodedStreamId}`
-    const requestUrl = `${pathWithStreamId}/resume${existingQuery ? `?${existingQuery}` : ''}`
+    const { basePath, existingQuery } = this.buildStreamBasePath(targetThreadId)
+    const requestUrl = `${basePath}/resume${existingQuery ? `?${existingQuery}` : ''}`
 
     const controller = new AbortController()
     this.abortController = controller
@@ -481,6 +550,9 @@ export class FastApiSseTransport implements AgentServerAdapter {
       question: `resume: ${decisions}`,
       requestUrl,
       authHeader,
+      mode: 'approval_resume',
+      isReconnect: false,
+      queued: false,
       status: 'streaming',
       startedAt,
       endedAt: null,
@@ -488,6 +560,13 @@ export class FastApiSseTransport implements AgentServerAdapter {
       textChunkCount: 0,
       imageCount: 0,
       toolCallCount: 0,
+      keepaliveCount: 0,
+      lastKeepaliveAt: null,
+      lastEventId: null,
+      reconnectAttempt: 0,
+      needsHistorySync: false,
+      httpStatus: null,
+      errorMessage: null,
     }
     this.callbacks.onRunUpdate?.({ ...summary })
 
@@ -529,11 +608,38 @@ export class FastApiSseTransport implements AgentServerAdapter {
     signal: AbortSignal,
     authHeader: string | null,
     approval?: { interrupt_id: string; decision: 'approve' | 'reject' },
+    streamOptions?: {
+      submittedHumanIds?: string[]
+      initialLastEventId?: string | null
+      basePath?: string
+      existingQuery?: string
+    },
   ): Promise<void> {
     const threadHistory = this.getThreadHistory(targetThreadId)
     let activeTurn: ActiveAiTurn | null = null
     let receivedDone = false
     let interruptPayload: { id: string; value: unknown } | null = null
+
+    const rollbackSubmittedMessages = () => {
+      const submittedIds = streamOptions?.submittedHumanIds
+      if (!submittedIds || submittedIds.length === 0) return
+      const rollbackSet = new Set(submittedIds)
+      for (let i = threadHistory.length - 1; i >= 0; i -= 1) {
+        if (rollbackSet.has(threadHistory[i].id)) {
+          threadHistory.splice(i, 1)
+        }
+      }
+      this.emitProtocolEvent({
+        method: 'values',
+        params: {
+          namespace: [],
+          timestamp: Date.now(),
+          data: {
+            messages: threadHistory.map((m) => ({ ...m })),
+          },
+        },
+      }, targetThreadId)
+    }
 
     const ensureAiTurn = (): ActiveAiTurn => {
       if (activeTurn) return activeTurn
@@ -667,99 +773,182 @@ export class FastApiSseTransport implements AgentServerAdapter {
       activeTurn = null
     }
 
+    let currentLastEventId: string | null = streamOptions?.initialLastEventId ?? null
+    let consecutiveRetries = 0
+    const maxRetries = this.callbacks.maxReconnectAttempts ?? 5
+    const baseDelayMs = this.callbacks.reconnectBaseDelayMs ?? 500
+    let finishedByCursor = false
+    const cursorUrl = streamOptions?.basePath
+      ? `${streamOptions.basePath}${streamOptions.existingQuery ? `?${streamOptions.existingQuery}` : ''}`
+      : requestUrl
+
     try {
-      const headers: Record<string, string> = {
-        Accept: 'text/event-stream',
-      }
-      if (approval) {
-        headers['Content-Type'] = 'application/json'
-      }
-      if (authHeader) {
-        headers.Authorization = authHeader
-      }
+      while (!receivedDone && !interruptPayload && !finishedByCursor) {
+        const usingCursor = !approval && Boolean(currentLastEventId)
+        const attemptUrl = usingCursor ? cursorUrl : requestUrl
+        if (attemptUrl !== summary.requestUrl) {
+          summary.requestUrl = attemptUrl
+        }
 
-      const response = await fetch(requestUrl, {
-        method: approval ? 'POST' : 'GET',
-        headers,
-        body: approval ? JSON.stringify(approval) : undefined,
-        signal,
-      })
+        let framesInAttempt = 0
 
-      if (response.status === 401) {
-        const detail = await readFastApiDetail(response, '登录已过期或 Token 无效')
-        this.callbacks.onUnauthorized?.(detail)
-        throw new Error(detail)
-      }
-      if (!response.ok) {
-        const detail = await readFastApiDetail(response, `HTTP ${response.status} ${response.statusText}`)
-        throw new Error(detail)
-      }
-      if (!response.body) {
-        throw new Error('SSE 响应体为空 (ReadableStream 不可用)')
-      }
-
-      const reader = response.body.getReader()
-      const decoder = new TextDecoder('utf-8')
-      let buffer = ''
-
-      const processFrame = (rawFrame: string) => {
-        const trimmed = rawFrame.trim()
-        if (!trimmed) return
-
-        let eventName = 'message'
-        const dataLines: string[] = []
-
-        for (const line of rawFrame.split(/\r?\n/)) {
-          if (!line || line.startsWith(':')) continue
-          if (line.startsWith('event:')) {
-            eventName = line.slice(6).trim()
-          } else if (line.startsWith('data:')) {
-            dataLines.push(line.slice(5).trimStart())
+        try {
+          const headers: Record<string, string> = {
+            Accept: 'text/event-stream',
           }
-        }
-
-        const dataText = dataLines.join('\n')
-        let parsedData: unknown = dataText
-        if (dataText) {
-          try {
-            parsedData = JSON.parse(dataText)
-          } catch {
-            parsedData = dataText
+          if (approval) {
+            headers['Content-Type'] = 'application/json'
           }
-        } else {
-          parsedData = {}
-        }
+          if (authHeader) {
+            headers.Authorization = authHeader
+          }
+          if (usingCursor && currentLastEventId) {
+            headers['Last-Event-ID'] = currentLastEventId
+          }
 
-        if (eventName === 'error') {
-          const message = (parsedData as { message?: unknown } | null)?.message
-          throw new Error(typeof message === 'string' ? message : 'SSE 请求失败')
-        }
+          const response = await fetch(attemptUrl, {
+            method: approval ? 'POST' : 'GET',
+            headers,
+            body: approval ? JSON.stringify(approval) : undefined,
+            signal,
+          })
 
-        const knownType: FastApiSseEventType =
-          eventName === 'text_delta' ||
-          eventName === 'content_block' ||
-          eventName === 'tool_start' ||
-          eventName === 'tool_end' ||
-          eventName === 'message_meta' ||
-          eventName === 'usage' ||
-          eventName === 'interrupted' ||
-          eventName === 'interrupt' ||
-          eventName === 'done'
-            ? eventName
-            : 'unknown'
+          if (response.status === 401) {
+            summary.httpStatus = 401
+            if (!summary.queued && !usingCursor) {
+              rollbackSubmittedMessages()
+            }
+            const detail = await readFastApiDetail(response, '登录已过期或 Token 无效')
+            this.callbacks.onUnauthorized?.(detail)
+            throw new NonRetryableSseError(detail)
+          }
+          if (usingCursor && (response.status === 410 || response.status === 404)) {
+            const detail = await readFastApiDetail(response, '聊天任务已过期或不存在')
+            if (response.status === 404 && detail.includes('会话不存在')) {
+              summary.httpStatus = 404
+              throw new NonRetryableSseError(detail)
+            }
+            finishedByCursor = true
+            summary.needsHistorySync = true
+            break
+          }
+          if (!response.ok) {
+            summary.httpStatus = response.status
+            if (!summary.queued && !usingCursor) {
+              rollbackSubmittedMessages()
+            }
+            const detail = await readFastApiDetail(response, `HTTP ${response.status} ${response.statusText}`)
+            if (response.status >= 500 && usingCursor) {
+              throw new Error(detail)
+            }
+            throw new NonRetryableSseError(detail)
+          }
+          if (!response.body) {
+            throw new Error('SSE 响应体为空 (ReadableStream 不可用)')
+          }
+          if (!approval) {
+            summary.queued = true
+            summary.status = 'streaming'
+            summary.httpStatus = null
+            this.callbacks.onRunUpdate?.({ ...summary })
+          }
 
-        summary.eventCount += 1
-        this.callbacks.onRawEvent?.({
-          id: `raw-${++this.rawSeqCounter}`,
-          seq: summary.eventCount,
-          runId,
-          threadId: targetThreadId,
-          event: knownType,
-          data: parsedData,
-          rawText: rawFrame,
-          timestamp: Date.now(),
-          elapsedMs: Date.now() - startedAt,
-        })
+          const reader = response.body.getReader()
+          const decoder = new TextDecoder('utf-8')
+          let buffer = ''
+
+          const processFrame = (rawFrame: string) => {
+            const trimmed = rawFrame.trim()
+            if (!trimmed) return
+
+            let eventName = 'message'
+            let frameId: string | null = null
+            let hasEventField = false
+            let hasComment = false
+            const dataLines: string[] = []
+
+            for (const line of rawFrame.split(/\r?\n/)) {
+              if (!line) continue
+              if (line.startsWith(':')) {
+                hasComment = true
+                continue
+              }
+              if (line.startsWith('id:')) {
+                const val = line.slice(3).trim()
+                if (val && !val.includes('\0')) {
+                  frameId = val
+                }
+              } else if (line.startsWith('event:')) {
+                hasEventField = true
+                eventName = line.slice(6).trim()
+              } else if (line.startsWith('data:')) {
+                dataLines.push(line.slice(5).trimStart())
+              }
+            }
+
+            if (frameId) {
+              currentLastEventId = frameId
+              summary.lastEventId = frameId
+              this.lastEventIdByThread.set(targetThreadId, frameId)
+            }
+
+            if (!hasEventField && dataLines.length === 0) {
+              if (hasComment) {
+                framesInAttempt += 1
+                consecutiveRetries = 0
+                summary.keepaliveCount += 1
+                summary.lastKeepaliveAt = Date.now()
+                this.callbacks.onRunUpdate?.({ ...summary })
+              }
+              return
+            }
+
+            framesInAttempt += 1
+            consecutiveRetries = 0
+
+            const dataText = dataLines.join('\n')
+            let parsedData: unknown = dataText
+            if (dataText) {
+              try {
+                parsedData = JSON.parse(dataText)
+              } catch {
+                parsedData = dataText
+              }
+            } else {
+              parsedData = {}
+            }
+
+            if (eventName === 'error') {
+              const message = (parsedData as { message?: unknown } | null)?.message
+              throw new NonRetryableSseError(typeof message === 'string' ? message : 'SSE 请求失败')
+            }
+
+            const knownType: FastApiSseEventType =
+              eventName === 'text_delta' ||
+              eventName === 'content_block' ||
+              eventName === 'tool_start' ||
+              eventName === 'tool_end' ||
+              eventName === 'message_meta' ||
+              eventName === 'usage' ||
+              eventName === 'interrupted' ||
+              eventName === 'interrupt' ||
+              eventName === 'done'
+                ? eventName
+                : 'unknown'
+
+            summary.eventCount += 1
+            this.callbacks.onRawEvent?.({
+              id: `raw-${++this.rawSeqCounter}`,
+              ...(frameId ? { eventId: frameId } : {}),
+              seq: summary.eventCount,
+              runId,
+              threadId: targetThreadId,
+              event: knownType,
+              data: parsedData,
+              rawText: rawFrame,
+              timestamp: Date.now(),
+              elapsedMs: Date.now() - startedAt,
+            })
 
         if (knownType === 'text_delta') {
           const delta =
@@ -990,29 +1179,74 @@ export class FastApiSseTransport implements AgentServerAdapter {
         this.callbacks.onRunUpdate?.({ ...summary })
       }
 
-      try {
-        while (!receivedDone && !interruptPayload) {
-          const { done, value } = await reader.read()
-          if (done) break
-          buffer += decoder.decode(value, { stream: true })
-          const parts = buffer.split(/\r?\n\r?\n/)
-          buffer = parts.pop() ?? ''
-          for (const frame of parts) {
-            processFrame(frame)
-            if (receivedDone || interruptPayload) break
-          }
-        }
+          try {
+            while (!receivedDone && !interruptPayload) {
+              const { done, value } = await reader.read()
+              if (done) break
+              buffer += decoder.decode(value, { stream: true })
+              const parts = buffer.split(/\r?\n\r?\n/)
+              buffer = parts.pop() ?? ''
+              for (const frame of parts) {
+                processFrame(frame)
+                if (receivedDone || interruptPayload) break
+              }
+            }
 
-        if (!receivedDone && !interruptPayload && buffer.trim()) {
-          processFrame(buffer)
+            if (!receivedDone && !interruptPayload && buffer.trim()) {
+              processFrame(buffer)
+            }
+          } finally {
+            void reader.cancel().catch(() => {})
+            reader.releaseLock()
+          }
+
+          if (receivedDone || interruptPayload) {
+            break
+          }
+          if (signal.aborted) {
+            throw new DOMException('Aborted', 'AbortError')
+          }
+          if (usingCursor && framesInAttempt === 0) {
+            finishedByCursor = true
+            summary.needsHistorySync = true
+            break
+          }
+          if (!approval && consecutiveRetries < maxRetries) {
+            consecutiveRetries += 1
+            summary.reconnectAttempt = (summary.reconnectAttempt ?? 0) + 1
+            summary.isReconnect = Boolean(currentLastEventId)
+            summary.status = 'reconnecting'
+            this.callbacks.onRunUpdate?.({ ...summary })
+            await waitWithAbort(Math.min(baseDelayMs * 2 ** (consecutiveRetries - 1), 5000), signal)
+            continue
+          }
+          throw new NonRetryableSseError('SSE 连接在收到完成事件前已断开')
+        } catch (attemptErr) {
+          const isAbortErr =
+            signal.aborted ||
+            (attemptErr instanceof DOMException && attemptErr.name === 'AbortError') ||
+            (attemptErr instanceof Error && attemptErr.name === 'AbortError')
+          if (isAbortErr || attemptErr instanceof NonRetryableSseError) {
+            throw attemptErr
+          }
+          const canRetry = !approval && (summary.queued || usingCursor) && consecutiveRetries < maxRetries
+          if (!canRetry) {
+            if (!summary.queued && !usingCursor) {
+              rollbackSubmittedMessages()
+            }
+            throw attemptErr
+          }
+          consecutiveRetries += 1
+          summary.reconnectAttempt = (summary.reconnectAttempt ?? 0) + 1
+          summary.isReconnect = Boolean(currentLastEventId)
+          summary.status = 'reconnecting'
+          this.callbacks.onRunUpdate?.({ ...summary })
+          await waitWithAbort(Math.min(baseDelayMs * 2 ** (consecutiveRetries - 1), 5000), signal)
         }
-      } finally {
-        void reader.cancel().catch(() => {})
-        reader.releaseLock()
       }
 
-      if (!receivedDone && !interruptPayload) {
-        throw new Error('SSE 连接在收到完成事件前已断开')
+      if (finishedByCursor) {
+        finishAiTurn()
       }
 
       this.emitProtocolEvent({
@@ -1087,6 +1321,7 @@ export class FastApiSseTransport implements AgentServerAdapter {
       }
 
       const errorMessage = err instanceof Error ? err.message : String(err)
+      summary.errorMessage = errorMessage
       summary.eventCount += 1
       this.callbacks.onRawEvent?.({
         id: `raw-${++this.rawSeqCounter}`,
@@ -1111,7 +1346,7 @@ export class FastApiSseTransport implements AgentServerAdapter {
             error: errorMessage,
           },
         },
-      })
+      }, targetThreadId)
 
       summary.status = 'error'
       summary.endedAt = Date.now()
@@ -1206,7 +1441,6 @@ function mergeConversationMeta(
     price: patch.price !== undefined ? patch.price : base.price,
     usage: nextUsage,
     cache_hit: patch.cache_hit !== undefined ? patch.cache_hit : base.cache_hit,
-    is_pinned: typeof patch.is_pinned === 'boolean' ? patch.is_pinned : base.is_pinned,
     is_deleted: typeof patch.is_deleted === 'boolean' ? patch.is_deleted : base.is_deleted,
     created_at:
       typeof patch.created_at === 'string' && patch.created_at
@@ -1249,17 +1483,41 @@ function extractDecisionFromRespond(params: unknown): string {
   return ''
 }
 
+class NonRetryableSseError extends Error {}
+
+function waitWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    return Promise.reject(new DOMException('Aborted', 'AbortError'))
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(new DOMException('Aborted', 'AbortError'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function extractSingleMessageText(msg: StoredMessage): string {
+  if (typeof msg.content === 'string') return msg.content.trim()
+  if (Array.isArray(msg.content)) {
+    return msg.content
+      .map((b) => (b.type === 'text' && typeof b.text === 'string' ? b.text : ''))
+      .join('')
+      .trim()
+  }
+  return ''
+}
+
 function extractQuestionText(messages: StoredMessage[]): string {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const msg = messages[i]
     if (msg.type !== 'human') continue
-    if (typeof msg.content === 'string') return msg.content.trim()
-    if (Array.isArray(msg.content)) {
-      return msg.content
-        .map((b) => (b.type === 'text' && typeof b.text === 'string' ? b.text : ''))
-        .join('')
-        .trim()
-    }
+    return extractSingleMessageText(msg)
   }
   return ''
 }

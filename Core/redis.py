@@ -70,22 +70,28 @@ class RedisStore:
 async def redis_lifespan(app: FastAPI) -> AsyncIterator[None]:
     """启动时创建共享客户端，停止时关闭连接池。"""
     config = get_settings().redis
-    client = Redis(
+    options = dict(
         host=config.host,
         port=config.port,
         db=config.db,
         username=config.username or None,
         password=config.password or None,
-        max_connections=config.max_connections,
         decode_responses=True,
         socket_connect_timeout=config.socket_connect_timeout,
         health_check_interval=config.health_check_interval,
     )
+    client = Redis(**options, max_connections=config.max_connections)
+    # XREAD BLOCK 会暂时独占连接，单独的连接池避免挤占鉴权、续锁和写事件。
+    stream_reader = Redis(**options, max_connections=max(64, config.max_connections))
     app.state.redis_store = RedisStore(client)
+    app.state.redis_stream_reader = stream_reader
     try:
         yield
     finally:
-        await client.aclose()
+        try:
+            await stream_reader.aclose()
+        finally:
+            await client.aclose()
 
 
 def get_redis(connection: HTTPConnection) -> RedisStore:

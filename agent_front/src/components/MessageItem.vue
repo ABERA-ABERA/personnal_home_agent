@@ -13,8 +13,6 @@ import {
   Download,
   ImageOff,
   Maximize2,
-  Pin,
-  PinOff,
   RotateCcw,
   Trash2,
   User,
@@ -42,7 +40,6 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  togglePin: [messageId: string]
   toggleDelete: [messageId: string]
 }>()
 
@@ -191,7 +188,6 @@ const resolvedMeta = computed<ConversationMessageMeta>(() => {
     price: base.price !== undefined ? base.price : (kwMeta?.price ?? null),
     usage: base.usage ?? kwMeta?.usage ?? aiUsage ?? null,
     cache_hit: base.cache_hit !== undefined ? base.cache_hit : (kwMeta?.cache_hit ?? null),
-    is_pinned: base.is_pinned ?? kwMeta?.is_pinned ?? false,
     is_deleted: base.is_deleted ?? kwMeta?.is_deleted ?? false,
     created_at: base.created_at ?? kwMeta?.created_at ?? '',
   }
@@ -339,7 +335,6 @@ const schemaRows = computed(() => [
         ? 'NULL'
         : String(resolvedMeta.value.cache_hit),
   },
-  { col: 'is_pinned', type: 'BOOLEAN', val: String(resolvedMeta.value.is_pinned) },
   { col: 'is_deleted', type: 'BOOLEAN', val: String(resolvedMeta.value.is_deleted) },
   { col: 'created_at', type: 'TIMESTAMPTZ', val: resolvedMeta.value.created_at || 'NULL' },
 ])
@@ -366,7 +361,6 @@ async function handleCopy(): Promise<void> {
     :class="{
       'is-human': isHuman,
       'is-ai': isAi,
-      'is-pinned': resolvedMeta.is_pinned,
       'is-deleted': resolvedMeta.is_deleted,
     }"
   >
@@ -387,10 +381,6 @@ async function handleCopy(): Promise<void> {
           <span v-if="formattedTime" class="time-text" :title="resolvedMeta.created_at">
             {{ formattedTime }}
           </span>
-          <span v-if="resolvedMeta.is_pinned" class="pinned-badge">
-            <Pin :size="11" />
-            置顶
-          </span>
           <span v-if="resolvedMeta.is_deleted" class="deleted-badge">
             已软删除
           </span>
@@ -409,22 +399,10 @@ async function handleCopy(): Promise<void> {
           </button>
 
           <button
-            v-if="messageId"
-            type="button"
-            class="msg-action-btn"
-            :class="{ active: resolvedMeta.is_pinned }"
-            :title="resolvedMeta.is_pinned ? '取消置顶 (is_pinned=false)' : '置顶消息 (is_pinned=true)'"
-            @click="emit('togglePin', messageId)"
-          >
-            <PinOff v-if="resolvedMeta.is_pinned" :size="13" />
-            <Pin v-else :size="13" />
-          </button>
-
-          <button
             type="button"
             class="msg-action-btn"
             :class="{ active: showSchemaInspector }"
-            title="查看 ConversationMessage 表字段"
+            title="查看 t_chat_message 表字段"
             @click="showSchemaInspector = !showSchemaInspector"
           >
             <Database :size="13" />
@@ -563,7 +541,7 @@ async function handleCopy(): Promise<void> {
       <div v-if="showSchemaInspector" class="schema-card">
         <div class="schema-card-title">
           <Database :size="12" />
-          <span>public."ConversationMessage" 字段视图</span>
+          <span>t_chat_message 字段视图</span>
         </div>
         <div class="schema-grid">
           <div v-for="row in schemaRows" :key="row.col" class="schema-row">
@@ -617,10 +595,6 @@ async function handleCopy(): Promise<void> {
 
 .message-row:hover {
   background: rgba(15, 23, 42, 0.02);
-}
-
-.message-row.is-pinned {
-  background: rgba(254, 243, 199, 0.35);
 }
 
 .message-row.is-deleted {
@@ -718,19 +692,6 @@ async function handleCopy(): Promise<void> {
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--text-muted);
-}
-
-.pinned-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: #fef3c7;
-  border: 1px solid #fcd34d;
-  color: #b45309;
-  font-size: 10.5px;
-  font-weight: 600;
 }
 
 .deleted-badge {

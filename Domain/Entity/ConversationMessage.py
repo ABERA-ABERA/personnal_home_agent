@@ -11,6 +11,7 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Numeric,
     SmallInteger,
@@ -29,7 +30,7 @@ from Domain.Entity.User import Base
 class ConversationMessage(Base):
     """一条用户或 Agent 消息；0 表示用户，1 表示 Agent。"""
 
-    __tablename__ = "ConversationMessage"
+    __tablename__ = "t_chat_message"
     __table_args__ = (
         CheckConstraint("role IN (0, 1)", name="ck_conversation_message_role"),
         CheckConstraint(
@@ -42,19 +43,18 @@ class ConversationMessage(Base):
             "session_seq",
             name="uq_conversation_message_thread_seq",
         ),
+        ForeignKeyConstraint(
+            ["user_id", "thread_id"],
+            ["public.t_agent_session.user_id", "public.t_agent_session.thread_id"],
+            name="fk_chat_message_agent_session",
+            ondelete="CASCADE",
+        ),
         Index(
             "ix_conversation_message_active_order",
             "user_id",
             "thread_id",
             "session_seq",
             postgresql_where=text("is_deleted = false"),
-        ),
-        Index(
-            "ix_conversation_message_pinned",
-            "user_id",
-            "thread_id",
-            "created_at",
-            postgresql_where=text("is_pinned = true AND is_deleted = false"),
         ),
         {"schema": "public"},
     )
@@ -77,7 +77,6 @@ class ConversationMessage(Base):
     price: Mapped[Decimal | None] = mapped_column(Numeric(18, 8))
     usage: Mapped[dict[str, Any] | None] = mapped_column("usage", JSONB, server_default=text("NULL"))
     cache_hit: Mapped[bool | None] = mapped_column(Boolean, server_default=text("NULL"))
-    is_pinned: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     is_deleted: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("false"))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

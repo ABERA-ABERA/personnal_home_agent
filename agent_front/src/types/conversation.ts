@@ -5,6 +5,7 @@ export interface ConversationSessionRecord {
   title: string
   created_at: string
   updated_at: string
+  is_pinned: boolean
 }
 
 export interface ConversationMessageRecord extends ConversationMessageMeta {
