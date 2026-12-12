@@ -14,3 +14,8 @@ def user_token_key(user_id: UUID, token_id: UUID) -> str:
 def session_fence_key(thread_id: str) -> str:
     """同一隔离会话的所有 Agent 入口共用同一把锁。"""
     return f"{SESSION_FENCE_PREFIX}:{thread_id}"
+
+
+def active_chat_key(thread_id: str) -> str:
+    """已提交、尚未完成的普通 SSE 请求。"""
+    return f"personal_agent:agent_chat:active:{thread_id}"

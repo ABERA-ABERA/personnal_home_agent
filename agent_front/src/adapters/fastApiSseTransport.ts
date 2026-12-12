@@ -84,6 +84,27 @@ interface ActiveAiTurn {
   meta: ConversationMessageMeta
 }
 
+async function* readSseFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
+  const reader = body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const frames = buffer.split(/\r?\n\r?\n/)
+      buffer = frames.pop() ?? ''
+      yield* frames
+    }
+    buffer += decoder.decode()
+    if (buffer.trim()) yield buffer
+  } finally {
+    void reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+}
+
 class StreamSubscriberQueue {
   private queue: Event[] = []
   private waiters: Array<(result: IteratorResult<Event>) => void> = []
@@ -196,6 +217,52 @@ export class FastApiSseTransport implements AgentServerAdapter {
 
   async listConversations(): Promise<ConversationSessionRecord[]> {
     return await this.withAuthorizedToken((token) => fetchConversations(token))
+  }
+
+  async listenForReplies(
+    signal: AbortSignal,
+    onReply: (sessionId: string, messageId: string) => void,
+  ): Promise<void> {
+    // This stream outlives individual chat turns and has its own Redis cursor.
+    let cursor = ''
+    let delay = 1000
+    while (!signal.aborted) {
+      const token = this.callbacks.getAuthToken?.()
+      if (!token) return
+      try {
+        const response = await fetch('/chat/notifications', {
+          signal,
+          headers: {
+            Authorization: 'Bearer ' + token,
+            ...(cursor ? { 'Last-Event-ID': cursor } : {}),
+          },
+        })
+        if (response.status === 401 || response.status === 403) {
+          this.callbacks.onUnauthorized?.()
+          return
+        }
+        if (!response.ok || !response.body) throw new Error('通知连接失败')
+        for await (const frame of readSseFrames(response.body)) {
+          const id = /^id: *(\d+-\d+)\s*$/m.exec(frame)?.[1]
+          if (!id || id === cursor) continue
+          delay = 1000
+          if (/^event: *ready\s*$/m.test(frame)) {
+            cursor = id
+            continue
+          }
+          // A broken connection may leave an incomplete event after its id.
+          if (!/^event: *subagent_reply\s*$/m.test(frame)) continue
+          const data = JSON.parse(/^data: *(.*)$/m.exec(frame)?.[1] ?? '{}')
+          if (typeof data.session_id !== 'string' || typeof data.message_id !== 'string') continue
+          onReply(data.session_id, data.message_id)
+          cursor = id
+        }
+      } catch {
+        if (signal.aborted) return
+      }
+      await waitWithAbort(delay, signal).catch(() => {})
+      delay = Math.min(15000, delay * 2)
+    }
   }
 
   async loadConversationHistory(sessionId: string): Promise<void> {
@@ -1446,10 +1513,6 @@ export class FastApiSseTransport implements AgentServerAdapter {
             this.callbacks.onRunUpdate?.({ ...summary })
           }
 
-          const reader = response.body.getReader()
-          const decoder = new TextDecoder('utf-8')
-          let buffer = ''
-
           const processFrame = (rawFrame: string) => {
             const trimmed = rawFrame.trim()
             if (!trimmed) return
@@ -1536,25 +1599,9 @@ export class FastApiSseTransport implements AgentServerAdapter {
             this.callbacks.onRunUpdate?.({ ...summary })
           }
 
-          try {
-            while (!turn.isReceivedDone() && !turn.hasInterrupt()) {
-              const { done, value } = await reader.read()
-              if (done) break
-              buffer += decoder.decode(value, { stream: true })
-              const parts = buffer.split(/\r?\n\r?\n/)
-              buffer = parts.pop() ?? ''
-              for (const frame of parts) {
-                processFrame(frame)
-                if (turn.isReceivedDone() || turn.hasInterrupt()) break
-              }
-            }
-
-            if (!turn.isReceivedDone() && !turn.hasInterrupt() && buffer.trim()) {
-              processFrame(buffer)
-            }
-          } finally {
-            void reader.cancel().catch(() => {})
-            reader.releaseLock()
+          for await (const frame of readSseFrames(response.body)) {
+            processFrame(frame)
+            if (turn.isReceivedDone() || turn.hasInterrupt()) break
           }
 
           if (turn.isReceivedDone() || turn.hasInterrupt()) {

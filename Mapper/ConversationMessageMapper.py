@@ -44,6 +44,7 @@ class ConversationMessageMapper:
         role: Literal[0, 1],
         thread_id: str,
         content: str,
+        message_id: UUID | None = None,
     ) -> ConversationMessage:
         """写入消息，同时维护会话摘要、首问及更新时间。"""
         await self._lock_thread(user_id, thread_id)
@@ -54,6 +55,14 @@ class ConversationMessageMapper:
             self.db.add(conversation)
         elif conversation.is_deleted:
             raise ConversationDeletedError
+
+        if message_id is not None:
+            # 完成通知可能在消息已提交、Redis 尚未确认时重投。
+            previous = await self.db.get(ConversationMessage, message_id)
+            if previous is not None:
+                if (previous.user_id, previous.thread_id, previous.role) != (user_id, thread_id, role):
+                    raise ValueError("消息归属不匹配")
+                return previous
 
         if role == 0 and conversation.first_user_question is None:
             conversation.first_user_question = content
@@ -69,6 +78,8 @@ class ConversationMessageMapper:
             thread_id=thread_id,
             content=content,
         )
+        if message_id is not None:
+            message.id = message_id
         self.db.add(message)
         await self.db.flush()
         conversation.updated_at = max(conversation.updated_at, message.created_at)

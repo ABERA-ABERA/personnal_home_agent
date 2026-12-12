@@ -19,7 +19,7 @@
             "name": "LangChain (Agent Builder)",
             "type": "debugpy",
             "request": "launch",
-            "module": "app.mainAgentbuilder",
+            "module": "app.Agents.mainAgentbuilder",
             "cwd": "${workspaceFolder}",
             "envFile": "${workspaceFolder}/.env",
             "console": "integratedTerminal",

@@ -52,6 +52,7 @@ const runSummaryByThread = ref<Record<string, StreamRunSummary>>({})
 const wsEventsByThread = ref<Record<string, RawWsLogItem[]>>({})
 const wsSummaryByThread = ref<Record<string, WsMonitorSummary>>({})
 const chatScrollRef = ref<HTMLElement | null>(null)
+const pendingReplies = ref(new Map<string, string>())
 
 const INFLIGHT_TTL_MS = 10 * 60 * 1000
 
@@ -276,6 +277,40 @@ const toolCalls = useToolCalls(stream)
 const isLoading = stream.isLoading
 const activeInterrupt = stream.interrupt
 
+watch(token, (value, _, onCleanup) => {
+  if (!value) return
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  void transport.listenForReplies(controller.signal, (sessionId, messageId) => {
+    pendingReplies.value.set(sessionId, messageId)
+    void refreshServerConversations({ silent: true })
+  })
+}, { immediate: true })
+
+// Queue a history refresh if the original answer is still streaming or awaiting approval.
+watch(
+  () => {
+    const id = threadId.value
+    if (!id || isLoading.value || isLoadingConversations.value || busyConversationId.value ||
+        activeInterrupt.value || conversationLoadError.value) return null
+    return pendingReplies.value.get(id) ?? null
+  },
+  async (messageId) => {
+    const id = threadId.value
+    if (!id || !messageId) return
+    busyConversationId.value = id
+    try {
+      await transport.loadConversationHistory(id)
+      if (id === threadId.value) await activateConversationThread(id, { forceReset: true })
+      if (pendingReplies.value.get(id) === messageId) pendingReplies.value.delete(id)
+    } catch (error) {
+      conversationLoadError.value = error instanceof Error ? error.message : String(error)
+    } finally {
+      busyConversationId.value = null
+    }
+  },
+)
+
 async function activateConversationThread(
   sessionId: string,
   options?: { forceReset?: boolean },
@@ -296,8 +331,10 @@ async function deactivateConversationThread(): Promise<void> {
 }
 
 async function selectAndLoadConversation(sessionId: string): Promise<InflightTaskRecord | null> {
+  const pending = pendingReplies.value.get(sessionId)
   await transport.loadConversationHistory(sessionId)
   await activateConversationThread(sessionId, { forceReset: true })
+  if (pending && pendingReplies.value.get(sessionId) === pending) pendingReplies.value.delete(sessionId)
   conversationLoadError.value = null
   const lastMsg = displayMessages.value[displayMessages.value.length - 1]
   if (lastMsg?.getType() === 'ai') {
@@ -631,6 +668,7 @@ async function handleRemoveConversation(id: string): Promise<void> {
   }
 
   transport.resetConversation(id)
+  pendingReplies.value.delete(id)
   clearInflightTask(id)
   delete rawEventsByThread.value[id]
   delete runSummaryByThread.value[id]
@@ -688,6 +726,7 @@ function handleKeydown(e: KeyboardEvent): void {
       class="sidebar-pane"
       :conversations="conversations"
       :active-id="threadId"
+      :pending-replies="pendingReplies"
       :disabled="isLoading || isLoadingConversations || Boolean(busyConversationId)"
       :loading="isLoadingConversations"
       :error="conversationLoadError"

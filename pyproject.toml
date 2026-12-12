@@ -35,3 +35,9 @@ local-embedding = [
     "onnxruntime>=1.20,<2",
     "tokenizers>=0.21,<1",
 ]
+
+[dependency-groups]
+dev = [
+    "fakeredis[lua]>=2.41.0",
+    "pytest>=9.2.0",
+]

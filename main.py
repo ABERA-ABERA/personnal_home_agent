@@ -28,7 +28,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             checkpointer=app.state.agent_checkpointer,
             session_factory=app.state.db_sessionmaker,
             redis=app.state.redis_store,
+            stream_reader=app.state.redis_stream_reader,
         )
+        await stack.enter_async_context(app.state.agent_service.agent_manager.listen())
         broker = AgentTaskBroker(os.getenv("RABBITMQ_URL") or get_settings().rabbitmq.url)
         app.state.agent_chat_queue = AgentChatQueue(
             app.state.agent_service, app.state.redis_store, broker.publish,
