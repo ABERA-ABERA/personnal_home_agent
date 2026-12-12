@@ -29,6 +29,7 @@ class AgentTaskBroker:
         self._ready = asyncio.Event()
 
     async def publish(self, task: AgentChatTask) -> None:
+        """持久化发布任务；连接或确认失败时按 1、2、4 秒退避重试。"""
         payload = task.model_dump(mode="json")
         task_id = str(task.task_id)
         for attempt in range(len(_PUBLISH_RETRY_DELAYS) + 1):
@@ -54,6 +55,7 @@ class AgentTaskBroker:
     async def listen(self, handler: Callable[[AgentChatTask], Awaitable[None]]) -> AsyncIterator[None]:
         @self._broker.subscriber(CHAT_TASK_QUEUE, CHAT_TASK_EXCHANGE, ack_policy=AckPolicy.NACK_ON_ERROR)
         async def consume(task: AgentChatTask) -> None:
+            # 处理成功后 ACK；异常交给 FastStream NACK，允许 RabbitMQ 重投。
             try:
                 await handler(task)
             except Exception:

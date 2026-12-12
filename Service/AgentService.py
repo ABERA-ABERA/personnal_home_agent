@@ -75,6 +75,7 @@ class AgentService:
             raise AgentRequestError("invalid_session", str(error)) from error
 
         try:
+            # 直接流（审批恢复、WebSocket）在整个 Agent 执行期间持有会话锁。
             async with acquire_session_fence(self._redis, thread_id) as fence:
                 with fence.guard():
                     payload = await self._prepare_payload(user_id, thread_id, request)
@@ -99,6 +100,7 @@ class AgentService:
     ) -> str | Command:
         snapshot = await self._available_snapshot(user_id, thread_id)
         if isinstance(request, ApprovalDecision):
+            # 只允许恢复当前 checkpoint 中仍然待处理的审批。
             if not any(item.id == request.interrupt_id for item in snapshot.interrupts):
                 raise AgentRequestError("stale_approval", "This approval is no longer pending for the conversation.")
             return Command(resume={request.interrupt_id: {"type": request.decision}})
@@ -168,6 +170,7 @@ class AgentService:
         thread_id: str,
         fence: SessionFence,
     ) -> AsyncGenerator[AgentEvent, None]:
+        # 用户消息已保存；这里将 Agent 生成的事件逐个向调用方转发。
         events = self._stream_chat(
             payload,
             thread_id=thread_id,
@@ -179,14 +182,17 @@ class AgentService:
         try:
             while True:
                 #TODO 代理价的分布式锁
+                # guard 不重新加锁；若续期失败，尽力中止本次事件读取或回复保存。
                 with fence.guard():
                     item = await anext(events, None)
                     if item is not None and item.get("type") == "done":
+                        # 先保存 checkpoint 的完整回答，再把 done 交给前端。
                         item = await self._save_final_reply(user_id, thread_id, item)
                 if item is None:
                     return
                 yield item
                 if item.get("type") in {"done", "interrupt", "error"}:
+                    # 中断时等待后续审批请求，当前生成器在此结束。
                     return
         except SessionFenceUnavailableError as error:
             yield {"type": "error", "data": {"message": str(error)}}

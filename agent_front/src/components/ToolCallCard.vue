@@ -42,7 +42,6 @@ const statusLabel = computed(() => {
 const formattedPayload = computed(() => {
   return JSON.stringify(
     {
-      id: props.toolCall.callId,
       name: props.toolCall.name,
       status: props.toolCall.status,
       input: props.toolCall.input,
@@ -74,16 +73,13 @@ const formattedPayload = computed(() => {
           <Clock :size="12" />
           {{ durationMs }} ms
         </span>
-        <span class="tool-id" :title="toolCall.callId">
-          {{ toolCall.callId.slice(0, 14) }}{{ toolCall.callId.length > 14 ? '…' : '' }}
-        </span>
         <ChevronDown v-if="expanded" :size="15" class="chevron" />
         <ChevronRight v-else :size="15" class="chevron" />
       </div>
     </button>
 
     <div v-if="expanded" class="tool-card-body">
-      <div class="tool-section-label">LangChain AssembledToolCall Payload</div>
+      <div class="tool-section-label">工具调用详情</div>
       <pre class="tool-json">{{ formattedPayload }}</pre>
     </div>
   </div>
@@ -92,25 +88,25 @@ const formattedPayload = computed(() => {
 <style scoped>
 .tool-card {
   border: 1px solid var(--border-subtle);
-  border-radius: 10px;
-  background: #f8fafc;
+  border-radius: 12px;
+  background: var(--bg-sidebar);
   overflow: hidden;
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
 
 .tool-card.status-running {
-  border-color: #93c5fd;
-  background: #eff6ff;
+  border-color: var(--brand-border);
+  background: #fbf4f0;
 }
 
 .tool-card.status-finished {
-  border-color: #bbf7d0;
-  background: #f0fdf4;
+  border-color: #cfe2d6;
+  background: #f5faf7;
 }
 
 .tool-card.status-error {
-  border-color: #fecaca;
-  background: #fef2f2;
+  border-color: #efc7c3;
+  background: #fdf4f3;
 }
 
 .tool-card-header {
@@ -128,7 +124,7 @@ const formattedPayload = computed(() => {
 }
 
 .tool-card-header:hover {
-  background: rgba(15, 23, 42, 0.03);
+  background: rgba(20, 20, 19, 0.03);
 }
 
 .tool-card-left {
@@ -171,10 +167,10 @@ const formattedPayload = computed(() => {
 .tool-status-badge {
   font-size: 11px;
   font-weight: 500;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.85);
-  border: 1px solid rgba(15, 23, 42, 0.08);
+  background: rgba(255, 255, 255, 0.88);
+  border: 1px solid rgba(20, 20, 19, 0.08);
   color: var(--text-secondary);
 }
 
@@ -195,20 +191,14 @@ const formattedPayload = computed(() => {
   font-weight: 600;
 }
 
-.tool-id {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
 .chevron {
   color: var(--text-muted);
 }
 
 .tool-card-body {
-  border-top: 1px solid rgba(15, 23, 42, 0.08);
+  border-top: 1px solid rgba(20, 20, 19, 0.08);
   padding: 10px 12px;
-  background: #ffffff;
+  background: var(--bg-surface);
 }
 
 .tool-section-label {
@@ -216,19 +206,17 @@ const formattedPayload = computed(() => {
   font-weight: 600;
   color: var(--text-muted);
   margin-bottom: 6px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
 }
 
 .tool-json {
   margin: 0;
   padding: 10px;
-  border-radius: 8px;
-  background: #0f172a;
-  color: #e2e8f0;
+  border-radius: 9px;
+  background: var(--code-bg);
+  color: #edece6;
   font-family: var(--font-mono);
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.55;
   overflow-x: auto;
 }
 </style>

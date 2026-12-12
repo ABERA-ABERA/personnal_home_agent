@@ -31,3 +31,9 @@ Strictly follow the layered architecture in the root directory:
 
 ## 5. TEST & Verification Commands
 你必须使用logging在关键判断测试内容记录日志数据并新建md文件放在tests/file中
+
+## 6. PostgreSQL Project Admin Account
+- For PostgreSQL administration in this project, use the restricted `personal_agent_admin` account configured by `PERSONAL_AGENT_ADMIN_USER` and `PERSONAL_AGENT_ADMIN_PASSWORD` in the local `.env`; do not use the PostgreSQL superuser for routine project work.
+- Never copy database credentials into source files, logs, tests, or this instruction file. Read them from environment/configuration at runtime.
+- This account can read, insert, update, and delete rows in granted project tables, and use their sequences. It cannot drop tables or databases, change schemas, or act as an object owner/superuser.
+- The account's grants cover the existing project tables and default privileges configured for objects created by the current PostgreSQL owner. If a different owner creates a table, grant this account access explicitly.

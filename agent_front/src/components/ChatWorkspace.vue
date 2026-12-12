@@ -3,24 +3,12 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { HumanMessage, type BaseMessage } from '@langchain/core/messages'
 import { STREAM_CONTROLLER, provideStream, useMessages, useStream, useToolCalls } from '@langchain/vue'
 import {
+  Activity,
   AlertTriangle,
-  Check,
-  Coins,
-  Copy,
-  Cpu,
-  Eye,
-  EyeOff,
-  KeyRound,
-  LogOut,
-  MessageSquare,
-  PanelRightClose,
-  PanelRightOpen,
+  ArrowUp,
+  PanelLeft,
   Plus,
-  RotateCcw,
-  Send,
-  Sparkles,
   Square,
-  UserCheck,
 } from 'lucide-vue-next'
 import MessageItem from './MessageItem.vue'
 import SseInspector from './SseInspector.vue'
@@ -28,15 +16,16 @@ import ConversationSidebar, { type ConversationItem } from './ConversationSideba
 import InterruptApprovalCard from './InterruptApprovalCard.vue'
 import { FastApiSseTransport } from '../adapters/fastApiSseTransport'
 import { useAuth } from '../composables/useAuth'
-import {
-  formatMessagePrice,
-  parseNumericPrice,
-  type ConversationMessageMeta,
-} from '../types/message'
 import type { ConversationSessionRecord } from '../types/conversation'
-import type { RawSseLogItem, StreamRunSummary } from '../types/stream'
+import type {
+  ChatTransportChannel,
+  RawSseLogItem,
+  RawWsLogItem,
+  StreamRunSummary,
+  WsMonitorSummary,
+} from '../types/stream'
 
-const { session, currentUser, token, validateSession, updateToken, logout } = useAuth()
+const { currentUser, token, validateSession, logout } = useAuth()
 
 function createConversationItem(indexHint = 1): ConversationItem {
   return {
@@ -49,21 +38,19 @@ function createConversationItem(indexHint = 1): ConversationItem {
 }
 
 const conversations = ref<ConversationItem[]>([])
-const endpointUrl = ref('/chat/stream')
-// 首次进入页面时仿照微信默认不选中任何会话，待用户点击后再加载。
+// 首次进入页面时仿照微信/Claude 首页默认不选中任何历史会话，等待用户点击或发起新对话。
 const threadId = ref<string | null>(null)
 const busyConversationId = ref<string | null>(null)
 const questionInput = ref('')
 const isLoadingConversations = ref(true)
 const conversationLoadError = ref<string | null>(null)
-const showInspector = ref(true)
-const showTokenPopover = ref(false)
-const editableToken = ref(token.value ?? '')
-const copiedToken = ref(false)
+const sidebarOpen = ref(true)
+const showInspector = ref(false)
+const activeChannel = ref<ChatTransportChannel>('sse')
 const rawEventsByThread = ref<Record<string, RawSseLogItem[]>>({})
 const runSummaryByThread = ref<Record<string, StreamRunSummary>>({})
-const messageMetaById = ref<Record<string, ConversationMessageMeta>>({})
-const showDeleted = ref(false)
+const wsEventsByThread = ref<Record<string, RawWsLogItem[]>>({})
+const wsSummaryByThread = ref<Record<string, WsMonitorSummary>>({})
 const chatScrollRef = ref<HTMLElement | null>(null)
 
 const INFLIGHT_TTL_MS = 10 * 60 * 1000
@@ -186,12 +173,22 @@ function extractMessageText(msg: BaseMessage): string {
   return ''
 }
 
-watch(token, (next) => {
-  editableToken.value = next ?? ''
-})
-
 const rawEvents = computed(() => (threadId.value ? rawEventsByThread.value[threadId.value] ?? [] : []))
 const runSummary = computed(() => (threadId.value ? runSummaryByThread.value[threadId.value] ?? null : null))
+const wsEvents = computed(() => (threadId.value ? wsEventsByThread.value[threadId.value] ?? [] : []))
+const wsSummary = computed(() => (threadId.value ? wsSummaryByThread.value[threadId.value] ?? null : null))
+
+const activeConversationTitle = computed(() => {
+  if (!threadId.value) return ''
+  return conversations.value.find((c) => c.id === threadId.value)?.title ?? '新对话'
+})
+
+const greetingText = computed(() => {
+  const hour = new Date().getHours()
+  const prefix = hour < 12 ? '早上好' : hour < 18 ? '下午好' : '晚上好'
+  const name = currentUser.value?.nickname?.trim()
+  return name ? `${prefix}，${name}` : prefix
+})
 
 const quickPrompts = [
   '今天英伟达5090ti价格多少?',
@@ -200,7 +197,8 @@ const quickPrompts = [
 ]
 
 const transport = new FastApiSseTransport({
-  getEndpointUrl: () => endpointUrl.value,
+  getEndpointUrl: () => '/chat/stream',
+  getChannel: () => activeChannel.value,
   getUserId: () => currentUser.value?.id ?? null,
   getAuthToken: () => token.value,
   onUnauthorized: (detail) => {
@@ -254,14 +252,13 @@ const transport = new FastApiSseTransport({
       }
     }
   },
-  onMessageMeta: (messageId, meta) => {
-    const prev = messageMetaById.value[messageId]
-    messageMetaById.value[messageId] = prev
-      ? {
-          ...meta,
-          is_deleted: prev.is_deleted || meta.is_deleted,
-        }
-      : meta
+  onWsEvent: (item) => {
+    const list = wsEventsByThread.value[item.threadId] ?? []
+    list.push(item)
+    wsEventsByThread.value[item.threadId] = list
+  },
+  onWsUpdate: (summary) => {
+    wsSummaryByThread.value[summary.threadId] = summary
   },
 })
 
@@ -295,7 +292,6 @@ async function activateConversationThread(
 async function deactivateConversationThread(): Promise<void> {
   const controller = stream[STREAM_CONTROLLER]
   threadId.value = null
-  showDeleted.value = false
   await controller.hydrate(null)
 }
 
@@ -326,7 +322,7 @@ async function syncActiveConversationSilently(sessionId: string): Promise<void> 
       }
     }
   } catch {
-    // Ignore silent sync errors; user can manually refresh if needed.
+    // Ignore silent sync errors; user can refresh manually if needed.
   }
 }
 
@@ -440,84 +436,13 @@ const displayMessages = computed(() =>
   messages.value.filter((m) => m.getType() !== 'tool'),
 )
 
-function getResolvedMeta(msgId: string | undefined, role: 0 | 1): ConversationMessageMeta {
-  if (msgId && messageMetaById.value[msgId]) {
-    return messageMetaById.value[msgId]
-  }
-  const uid = currentUser.value?.id ?? null
-  return {
-    id: msgId || 'pending',
-    user_id: uid,
-    role,
-    thread_id: uid ? `${uid}:${threadId.value ?? ''}` : (threadId.value ?? ''),
-    session_seq: 0,
-    price: null,
-    usage: null,
-    cache_hit: null,
-    is_deleted: false,
-    created_at: new Date().toISOString(),
-  }
-}
-
-const chatStats = computed(() => {
-  let activeCount = 0
-  let deletedCount = 0
-  let totalTokens = 0
-  let totalPrice = 0
-
-  for (const msg of displayMessages.value) {
-    const role = msg.getType() === 'human' ? 0 : 1
-    const meta = getResolvedMeta(msg.id, role)
-    if (meta.is_deleted) {
-      deletedCount += 1
-      continue
-    }
-    activeCount += 1
-    if (meta.usage) {
-      const t =
-        typeof meta.usage.total_tokens === 'number'
-          ? meta.usage.total_tokens
-          : (meta.usage.input_tokens ?? 0) + (meta.usage.output_tokens ?? 0)
-      totalTokens += t
-    }
-    totalPrice += parseNumericPrice(meta.price)
-  }
-
-  return {
-    activeCount,
-    deletedCount,
-    totalTokens,
-    totalPriceText: totalPrice > 0 ? formatMessagePrice(totalPrice) : null,
-  }
-})
-
-const filteredMessages = computed(() =>
-  displayMessages.value.filter((msg) => {
-    const role = msg.getType() === 'human' ? 0 : 1
-    const meta = getResolvedMeta(msg.id, role)
-    if (!showDeleted.value && meta.is_deleted) return false
-    return true
-  }),
-)
-
-const statusBadgeText = computed(() => {
-  if (activeError.value) return '请求异常'
-  if (isLoadingConversations.value) return '正在加载会话'
-  if (activeInterrupt.value && !isLoading.value) return '等待人工审批'
-  if (runSummary.value?.status === 'reconnecting') return '游标自动重连中'
-  if (hasRunningTool.value) return '正在调用工具'
-  if (isLoading.value) return '流式响应中'
-  if (!threadId.value) return '未选择会话'
-  return '就绪'
-})
-
-const statusBadgeClass = computed(() => {
-  if (activeError.value) return 'badge-error'
-  if (runSummary.value?.status === 'reconnecting') return 'badge-tool'
-  if (activeInterrupt.value && !isLoading.value) return 'badge-tool'
-  if (hasRunningTool.value) return 'badge-tool'
-  if (isLoading.value) return 'badge-streaming'
-  return 'badge-idle'
+const subtleStatus = computed<{ text: string; cls: string } | null>(() => {
+  if (activeError.value) return { text: '请求异常', cls: 'badge-error' }
+  if (runSummary.value?.status === 'reconnecting') return { text: '正在重连', cls: 'badge-warn' }
+  if (activeInterrupt.value && !isLoading.value) return { text: '等待确认', cls: 'badge-warn' }
+  if (hasRunningTool.value) return { text: '调用工具中', cls: 'badge-warn' }
+  if (isLoading.value) return { text: '回复中', cls: 'badge-live' }
+  return null
 })
 
 async function scrollToBottom(): Promise<void> {
@@ -540,7 +465,7 @@ async function handleSend(customPrompt?: string): Promise<void> {
   const text = (customPrompt ?? questionInput.value).trim()
   if (!text || isLoading.value || isLoadingConversations.value || busyConversationId.value) return
   if (text.includes('\0')) {
-    conversationLoadError.value = '问题不能包含空字符'
+    conversationLoadError.value = '输入内容包含不支持的字符'
     return
   }
 
@@ -587,9 +512,10 @@ async function handleSyncCurrentConversation(): Promise<void> {
 }
 
 async function handleStop(): Promise<void> {
-  const isQueuedChat = runSummary.value?.mode === 'queued_chat'
+  const isQueuedSse =
+    activeChannel.value === 'sse' && runSummary.value?.mode === 'queued_chat'
   transport.abortActiveRun()
-  if (isQueuedChat) {
+  if (isQueuedSse) {
     await stream.disconnect()
   } else {
     await stream.stop()
@@ -604,7 +530,6 @@ async function handleRespond(decision: 'approve' | 'reject'): Promise<void> {
 async function handleSelectConversation(id: string): Promise<void> {
   if (isLoading.value || isLoadingConversations.value || busyConversationId.value) return
   if (id === threadId.value && !conversationLoadError.value) return
-  showDeleted.value = false
 
   const target = conversations.value.find((item) => item.id === id)
   if (target?.isDraft) {
@@ -639,7 +564,6 @@ async function handleSelectConversation(id: string): Promise<void> {
 
 async function handleCreateConversation(): Promise<void> {
   if (isLoading.value || isLoadingConversations.value || busyConversationId.value) return
-  showDeleted.value = false
   const next = createConversationItem(conversations.value.length + 1)
   conversations.value.unshift(next)
   await activateConversationThread(next.id)
@@ -710,6 +634,8 @@ async function handleRemoveConversation(id: string): Promise<void> {
   clearInflightTask(id)
   delete rawEventsByThread.value[id]
   delete runSummaryByThread.value[id]
+  delete wsEventsByThread.value[id]
+  delete wsSummaryByThread.value[id]
   conversations.value = conversations.value.filter((c) => c.id !== id)
 
   if (threadId.value === id) {
@@ -717,45 +643,21 @@ async function handleRemoveConversation(id: string): Promise<void> {
   }
 }
 
-async function handleClearCurrentChat(): Promise<void> {
-  if (!threadId.value || isLoading.value || isLoadingConversations.value || busyConversationId.value) return
-  const current = threadId.value
-  transport.resetConversation(current)
-  clearInflightTask(current)
-  rawEventsByThread.value[current] = []
-  delete runSummaryByThread.value[current]
-  await activateConversationThread(current, { forceReset: true })
-}
-
-function handleClearLogs(): void {
+function handleClearSseLogs(): void {
   if (!threadId.value) return
   rawEventsByThread.value[threadId.value] = []
 }
 
-function handleApplyToken(): void {
-  if (!editableToken.value.trim()) return
-  updateToken(editableToken.value)
-  showTokenPopover.value = false
-}
-
-async function handleCopyToken(): Promise<void> {
-  if (!token.value) return
-  try {
-    await navigator.clipboard.writeText(token.value)
-    copiedToken.value = true
-    setTimeout(() => {
-      copiedToken.value = false
-    }, 1500)
-  } catch {
-    // ignore clipboard errors
-  }
+function handleClearWsLogs(): void {
+  if (!threadId.value) return
+  wsEventsByThread.value[threadId.value] = []
 }
 
 async function handleSessionExpired(detail?: string): Promise<void> {
   transport.abortActiveRun()
   clearAllInflightTasks()
   await transport.close()
-  logout(detail || '登录已过期或 Token 无效，请重新登录')
+  logout(detail || '登录状态已过期，请重新登录')
 }
 
 async function handleLogout(): Promise<void> {
@@ -763,22 +665,6 @@ async function handleLogout(): Promise<void> {
   clearAllInflightTasks()
   await transport.close()
   logout()
-}
-
-const formattedExpiry = computed(() => {
-  const exp = session.value?.expiresAt
-  if (!exp) return '未知'
-  return new Date(exp).toLocaleString('zh-CN', { hour12: false })
-})
-
-function handleToggleDelete(messageId: string): void {
-  const msg = displayMessages.value.find((m) => m.id === messageId)
-  const role = msg?.getType() === 'human' ? 0 : 1
-  const existing = getResolvedMeta(messageId, role)
-  messageMetaById.value[messageId] = {
-    ...existing,
-    is_deleted: !existing.is_deleted,
-  }
 }
 
 function handleKeydown(e: KeyboardEvent): void {
@@ -790,386 +676,333 @@ function handleKeydown(e: KeyboardEvent): void {
 </script>
 
 <template>
-  <div class="app-shell">
-    <header class="top-bar">
-      <div class="brand-group">
-        <div class="brand-logo">
-          <Sparkles :size="16" />
-        </div>
-        <div>
-          <div class="brand-title">LangChain Vue · Agent Stream</div>
-          <div class="brand-subtitle">
-            <code>@langchain/vue</code> (useStream / useMessages / useToolCalls) 适配 FastAPI SSE
-          </div>
-        </div>
-      </div>
+  <div
+    class="workspace"
+    :class="{
+      'sidebar-collapsed': !sidebarOpen,
+      'with-monitor': showInspector,
+    }"
+  >
+    <ConversationSidebar
+      v-if="sidebarOpen"
+      class="sidebar-pane"
+      :conversations="conversations"
+      :active-id="threadId"
+      :disabled="isLoading || isLoadingConversations || Boolean(busyConversationId)"
+      :loading="isLoadingConversations"
+      :error="conversationLoadError"
+      :busy-id="busyConversationId"
+      :user-name="currentUser?.nickname"
+      :user-subtitle="currentUser?.phone || currentUser?.email || ''"
+      @select="handleSelectConversation"
+      @create="handleCreateConversation"
+      @remove="handleRemoveConversation"
+      @toggle-pin="handleTogglePinConversation"
+      @rename="handleRenameConversation"
+      @refresh="handleRefreshConversations"
+      @logout="handleLogout"
+    />
 
-      <div class="toolbar-right">
-        <label class="endpoint-box">
-          <span class="endpoint-label">SSE 接口</span>
-          <input
-            v-model="endpointUrl"
-            type="text"
-            class="endpoint-input"
-            placeholder="/chat/stream"
-            :disabled="isLoading || isLoadingConversations"
-          />
-        </label>
-
-        <span v-if="threadId" class="session-pill" :title="`会话唯一标识 (streamid): ${threadId}`">
-          会话 {{ threadId.slice(0, 8) }}
-        </span>
-        <span v-else class="session-pill muted">未选择会话</span>
-
-        <span class="status-badge" :class="statusBadgeClass">
-          <span class="status-dot" />
-          {{ statusBadgeText }}
-        </span>
-
-        <div class="user-menu-wrap">
+    <section class="main-stage">
+      <header class="stage-header">
+        <div class="header-left">
           <button
             type="button"
-            class="user-pill"
-            :title="`当前登录用户: ${currentUser?.nickname} | 点击查看用户信息与 JWT Token`"
-            @click="showTokenPopover = !showTokenPopover"
+            class="icon-toggle-btn"
+            :title="sidebarOpen ? '收起侧边栏' : '展开侧边栏'"
+            @click="sidebarOpen = !sidebarOpen"
           >
-            <UserCheck :size="14" />
-            <span>{{ currentUser?.nickname || currentUser?.phone || currentUser?.email }}</span>
-            <KeyRound :size="12" class="token-key-icon" />
+            <PanelLeft :size="17" />
           </button>
+          <span class="header-title">
+            {{ threadId ? activeConversationTitle : 'Personal Agent' }}
+          </span>
+        </div>
 
-          <div v-if="showTokenPopover" class="token-popover">
-            <div class="popover-header">
-              <div>
-                <div class="popover-user">{{ currentUser?.nickname }}</div>
-                <div class="popover-email">{{ currentUser?.phone || currentUser?.email || currentUser?.id }}</div>
-                <div class="popover-exp">有效期至：{{ formattedExpiry }}</div>
-              </div>
-              <span class="jwt-tag">JWT 已认证</span>
+        <div class="header-right">
+          <span v-if="subtleStatus" class="status-pill" :class="subtleStatus.cls">
+            <span class="status-dot" />
+            {{ subtleStatus.text }}
+          </span>
+
+          <button
+            type="button"
+            class="monitor-toggle-btn"
+            :class="{ active: showInspector }"
+            title="打开或关闭 SSE / WebSocket 监控"
+            @click="showInspector = !showInspector"
+          >
+            <Activity :size="14" />
+            <span>SSE / WS 监控</span>
+            <span v-if="isLoading" class="live-indicator" />
+          </button>
+        </div>
+      </header>
+
+      <div ref="chatScrollRef" class="chat-scroll">
+        <!-- Unselected Claude Home Greeting -->
+        <div v-if="!threadId" class="welcome-stage">
+          <div class="welcome-inner">
+            <div class="welcome-emblem" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="28" height="28" fill="none">
+                <path
+                  d="M12 2.5v5.2m0 8.6v5.2M2.5 12h5.2m8.6 0h5.2M5.28 5.28l3.68 3.68m6.08 6.08 3.68 3.68M18.72 5.28l-3.68 3.68M8.96 15.04l-3.68 3.68"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                />
+              </svg>
             </div>
+            <h1 class="welcome-heading">{{ greetingText }}</h1>
+            <p class="welcome-sub">
+              选择左侧历史对话继续，或发起一个新的对话。
+            </p>
 
-            <label class="token-field">
-              <span class="token-label">Bearer Token（随 SSE 请求头发送）</span>
-              <div class="token-input-row">
-                <input v-model="editableToken" type="text" class="token-input" />
-                <button type="button" class="token-copy-btn" title="复制 Token" @click="handleCopyToken">
-                  <Check v-if="copiedToken" :size="14" />
-                  <Copy v-else :size="14" />
-                </button>
-              </div>
-            </label>
+            <button
+              type="button"
+              class="start-chat-btn"
+              :disabled="isLoadingConversations || Boolean(busyConversationId)"
+              @click="handleCreateConversation"
+            >
+              <Plus :size="16" />
+              <span>开始新对话</span>
+            </button>
 
-            <div class="popover-actions">
-              <button type="button" class="popover-save-btn" @click="handleApplyToken">
-                更新 Token
-              </button>
-              <button type="button" class="popover-close-btn" @click="showTokenPopover = false">
-                关闭
+            <div class="quick-prompts">
+              <button
+                v-for="prompt in quickPrompts"
+                :key="prompt"
+                type="button"
+                class="prompt-chip"
+                :disabled="isLoadingConversations || Boolean(busyConversationId)"
+                @click="handleSend(prompt)"
+              >
+                {{ prompt }}
               </button>
             </div>
           </div>
         </div>
 
-        <button
-          type="button"
-          class="header-btn"
-          title="清空当前对话展示（保留固定会话 ID）"
-          :disabled="!threadId || isLoading || isLoadingConversations || Boolean(busyConversationId)"
-          @click="handleClearCurrentChat"
-        >
-          <RotateCcw :size="14" />
-          <span>清屏</span>
-        </button>
+        <!-- Loading selected history -->
+        <div v-else-if="isLoadingConversations && displayMessages.length === 0" class="welcome-stage">
+          <div class="loading-history-box">
+            <span class="loading-history-spinner" />
+            <span>正在加载对话记录...</span>
+          </div>
+        </div>
 
-        <button
-          type="button"
-          class="header-btn"
-          :title="showInspector ? '隐藏 SSE 监控面板' : '显示 SSE 监控面板'"
-          @click="showInspector = !showInspector"
-        >
-          <PanelRightClose v-if="showInspector" :size="15" />
-          <PanelRightOpen v-else :size="15" />
-          <span>{{ showInspector ? '收起监控' : 'SSE 监控' }}</span>
-        </button>
+        <!-- Empty newly created conversation -->
+        <div v-else-if="displayMessages.length === 0" class="welcome-stage">
+          <div class="welcome-inner compact">
+            <div class="welcome-emblem small" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none">
+                <path
+                  d="M12 2.5v5.2m0 8.6v5.2M2.5 12h5.2m8.6 0h5.2M5.28 5.28l3.68 3.68m6.08 6.08 3.68 3.68M18.72 5.28l-3.68 3.68M8.96 15.04l-3.68 3.68"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </div>
+            <h2 class="empty-conv-heading">有什么可以帮你的？</h2>
+            <div class="quick-prompts">
+              <button
+                v-for="prompt in quickPrompts"
+                :key="prompt"
+                type="button"
+                class="prompt-chip"
+                @click="handleSend(prompt)"
+              >
+                {{ prompt }}
+              </button>
+            </div>
+          </div>
+        </div>
 
+        <!-- Conversation Thread -->
+        <div v-else class="messages-container">
+          <MessageItem
+            v-for="(msg, idx) in displayMessages"
+            :key="msg.id ?? idx"
+            :message="msg"
+            :tool-calls="toolCalls"
+            :user-label="currentUser?.nickname"
+            :is-streaming-last="
+              isLoading &&
+              idx === displayMessages.length - 1 &&
+              msg.getType() === 'ai'
+            "
+          />
+
+          <div
+            v-if="isLoading && messages.length > 0 && messages[messages.length - 1].getType() === 'human'"
+            class="pending-ai-row"
+          >
+            <span class="pending-spinner" />
+            <span v-if="activeChannel === 'ws'">WebSocket 实时连接中，等待回复...</span>
+            <span v-else-if="runSummary?.mode === 'queued_chat'">
+              {{ runSummary.queued ? '正在生成回复...' : '正在提交请求...' }}
+            </span>
+            <span v-else-if="runSummary?.mode === 'approval_resume'">正在继续执行...</span>
+            <span v-else>正在思考...</span>
+            <span
+              v-if="runSummary?.keepaliveCount"
+              class="keepalive-pill"
+              title="连接保活心跳"
+            >
+              保活 {{ runSummary.keepaliveCount }}
+            </span>
+          </div>
+
+          <div
+            v-if="isLoading && runSummary?.status === 'reconnecting'"
+            class="reconnecting-row"
+          >
+            <span class="pending-spinner" />
+            <span>连接短暂中断，正在自动续传（第 {{ runSummary.reconnectAttempt ?? 1 }} 次）...</span>
+          </div>
+
+          <InterruptApprovalCard
+            v-if="activeInterrupt && !isLoading"
+            :interrupt="activeInterrupt"
+            :disabled="isLoading || isLoadingConversations"
+            @respond="handleRespond"
+          />
+        </div>
+      </div>
+
+      <div v-if="activeError" class="error-banner">
+        <AlertTriangle :size="15" />
+        <span class="error-banner-text">{{ activeError }}</span>
         <button
+          v-if="threadId && runSummary?.httpStatus === 409"
           type="button"
-          class="header-btn logout-btn"
-          title="退出登录"
-          @click="handleLogout"
+          class="error-sync-btn"
+          :disabled="isLoading || isLoadingConversations"
+          @click="handleSyncCurrentConversation"
         >
-          <LogOut :size="14" />
-          <span>退出</span>
+          刷新对话
         </button>
       </div>
-    </header>
 
-    <main class="workspace" :class="{ 'with-inspector': showInspector }">
-      <ConversationSidebar
-        class="sidebar-pane"
-        :conversations="conversations"
-        :active-id="threadId"
-        :disabled="isLoading || isLoadingConversations || Boolean(busyConversationId)"
-        :loading="isLoadingConversations"
-        :error="conversationLoadError"
-        :busy-id="busyConversationId"
-        @select="handleSelectConversation"
-        @create="handleCreateConversation"
-        @remove="handleRemoveConversation"
-        @toggle-pin="handleTogglePinConversation"
-        @rename="handleRenameConversation"
-        @refresh="handleRefreshConversations"
-      />
+      <footer v-if="threadId" class="composer-wrap">
+        <div class="composer-card">
+          <textarea
+            v-model="questionInput"
+            class="composer-input"
+            rows="2"
+            :placeholder="activeInterrupt && !isLoading ? '请先在上方确认或拒绝当前操作...' : '给 Personal Agent 发送消息...'"
+            :disabled="isLoadingConversations || Boolean(activeInterrupt && !isLoading)"
+            @keydown="handleKeydown"
+          />
 
-      <section class="chat-pane">
-        <div v-if="threadId && displayMessages.length > 0" class="chat-subbar">
-          <div class="subbar-stats">
-            <span class="subbar-chip">消息 {{ chatStats.activeCount }}</span>
-            <span v-if="chatStats.totalTokens > 0" class="subbar-chip">
-              <Cpu :size="12" />
-              累计 {{ chatStats.totalTokens.toLocaleString() }} tokens
-            </span>
-            <span v-if="chatStats.totalPriceText" class="subbar-chip price-chip">
-              <Coins :size="12" />
-              费用 {{ chatStats.totalPriceText }}
-            </span>
-          </div>
-
-          <div class="subbar-filters">
-            <button
-              v-if="chatStats.deletedCount > 0 || showDeleted"
-              type="button"
-              class="filter-pill"
-              :class="{ active: showDeleted }"
-              @click="showDeleted = !showDeleted"
-            >
-              <Eye v-if="showDeleted" :size="12" />
-              <EyeOff v-else :size="12" />
-              <span>显示已删除 ({{ chatStats.deletedCount }})</span>
-            </button>
-          </div>
-        </div>
-
-        <div ref="chatScrollRef" class="chat-scroll">
-          <div v-if="!threadId" class="empty-state">
-            <div class="empty-card wechat-unselected-card">
-              <div class="empty-icon">
-                <MessageSquare :size="26" />
-              </div>
-              <h2>请选择一个会话</h2>
-              <p>
-                从左侧会话列表点击任意历史对话即可拉取聊天记录；也可以点击下方按钮发起一个全新对话。
-              </p>
-
+          <div class="composer-toolbar">
+            <div class="channel-switch" role="group" aria-label="传输通道">
               <button
                 type="button"
-                class="start-chat-btn"
-                :disabled="isLoadingConversations || Boolean(busyConversationId)"
-                @click="handleCreateConversation"
+                class="channel-btn"
+                :class="{ active: activeChannel === 'sse' }"
+                :disabled="isLoading"
+                @click="activeChannel = 'sse'"
               >
-                <Plus :size="15" />
-                <span>新建对话</span>
+                SSE
               </button>
-
-              <div class="quick-prompts">
-                <button
-                  v-for="prompt in quickPrompts"
-                  :key="prompt"
-                  type="button"
-                  class="prompt-chip"
-                  :disabled="isLoadingConversations || Boolean(busyConversationId)"
-                  @click="handleSend(prompt)"
-                >
-                  {{ prompt }}
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div v-else-if="isLoadingConversations && displayMessages.length === 0" class="empty-state">
-            <div class="empty-card loading-card">
-              <span class="loading-history-spinner" />
-              <p>正在加载会话与历史消息...</p>
-            </div>
-          </div>
-
-          <div v-else-if="displayMessages.length === 0" class="empty-state">
-            <div class="empty-card">
-              <div class="empty-icon">
-                <Sparkles :size="22" />
-              </div>
-              <h2>FastAPI 流式接口 &amp; LangChain UI 适配器</h2>
-              <p>
-                左侧使用 <code>@langchain/vue</code> 的 <code>useStream</code>、
-                <code>useMessages</code> 与 <code>useToolCalls</code> 渲染对话消息与工具调用卡片；
-                每次请求都会自动携带当前用户的 <code>Authorization: Bearer</code> Token。
-              </p>
-
-              <div class="quick-prompts">
-                <button
-                  v-for="prompt in quickPrompts"
-                  :key="prompt"
-                  type="button"
-                  class="prompt-chip"
-                  @click="handleSend(prompt)"
-                >
-                  {{ prompt }}
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div v-else class="messages-container">
-            <div v-if="filteredMessages.length === 0" class="empty-filter-hint">
-              当前筛选条件下暂无消息（可开启“显示已删除”查看）
-            </div>
-
-            <MessageItem
-              v-for="(msg, idx) in filteredMessages"
-              :key="msg.id ?? idx"
-              :message="msg"
-              :tool-calls="toolCalls"
-              :meta="msg.id ? messageMetaById[msg.id] : undefined"
-              :user-label="currentUser?.nickname"
-              :is-streaming-last="
-                isLoading &&
-                idx === filteredMessages.length - 1 &&
-                msg.getType() === 'ai'
-              "
-              @toggle-delete="handleToggleDelete"
-            />
-
-            <!-- When waiting before first AI chunk arrives -->
-            <div
-              v-if="isLoading && messages.length > 0 && messages[messages.length - 1].getType() === 'human'"
-              class="pending-ai-row"
-            >
-              <span class="pending-spinner" />
-              <span v-if="runSummary?.mode === 'queued_chat'">
-                {{ runSummary.queued ? '任务已落库入队，等待后台 Agent 输出...' : '正在提交问题到任务队列...' }}
-              </span>
-              <span v-else-if="runSummary?.mode === 'approval_resume'">
-                已连接审批恢复 SSE，等待模型输出...
-              </span>
-              <span v-else>已连接 SSE，等待模型首包输出...</span>
-              <span
-                v-if="runSummary?.keepaliveCount"
-                class="keepalive-pill"
-                title="后端每 15 秒发送一次 : keepalive 保活注释"
+              <button
+                type="button"
+                class="channel-btn"
+                :class="{ active: activeChannel === 'ws' }"
+                :disabled="isLoading"
+                @click="activeChannel = 'ws'"
               >
-                保活心跳 {{ runSummary.keepaliveCount }}
-              </span>
+                WebSocket
+              </button>
             </div>
 
-            <div
-              v-if="isLoading && runSummary?.status === 'reconnecting'"
-              class="pending-ai-row reconnecting-row"
-            >
-              <span class="pending-spinner" />
-              <span>
-                SSE 连接中断，正在通过游标自动续传（第 {{ runSummary.reconnectAttempt ?? 1 }} 次）...
-              </span>
-            </div>
-
-            <InterruptApprovalCard
-              v-if="activeInterrupt && !isLoading"
-              :interrupt="activeInterrupt"
-              :disabled="isLoading || isLoadingConversations"
-              @respond="handleRespond"
-            />
-          </div>
-        </div>
-
-        <div v-if="activeError" class="error-banner">
-          <AlertTriangle :size="16" />
-          <span class="error-banner-text">
-            请求失败：{{ activeError }}
-            <template v-if="!runSummary?.httpStatus && !runSummary?.queued">
-              （请确认 FastAPI 已在 <code>127.0.0.1:8000</code> 启动）
-            </template>
-          </span>
-          <button
-            v-if="threadId && runSummary?.httpStatus === 409"
-            type="button"
-            class="banner-action-btn error-sync-btn"
-            :disabled="isLoading || isLoadingConversations"
-            @click="handleSyncCurrentConversation"
-          >
-            同步历史记录
-          </button>
-        </div>
-
-        <footer v-if="threadId" class="composer-wrap">
-          <div class="composer-box">
-            <textarea
-              v-model="questionInput"
-              class="composer-input"
-              rows="2"
-              :placeholder="activeInterrupt && !isLoading ? '当前对话等待人工审批中，请先点击上方「批准执行」或「拒绝执行」...' : '输入问题测试流式接口（Enter 发送，Shift + Enter 换行）...'"
-              :disabled="isLoadingConversations || Boolean(activeInterrupt && !isLoading)"
-              @keydown="handleKeydown"
-            />
             <div class="composer-actions">
               <button
                 v-if="isLoading"
                 type="button"
-                class="action-btn stop-btn"
+                class="stop-btn"
                 :title="
-                  runSummary?.mode === 'queued_chat'
-                    ? '仅断开当前 SSE 连接，后台 Agent 任务仍会继续完成并落库'
-                    : '中断当前审批恢复流'
+                  activeChannel === 'sse' && runSummary?.mode === 'queued_chat'
+                    ? '断开当前 SSE 监听（后台任务仍会继续完成）'
+                    : '停止当前生成'
                 "
                 @click="handleStop"
               >
-                <Square :size="14" />
-                <span>{{ runSummary?.mode === 'queued_chat' ? '断开监听' : '停止' }}</span>
+                <Square :size="12" />
+                <span>{{ activeChannel === 'sse' && runSummary?.mode === 'queued_chat' ? '断开监听' : '停止' }}</span>
               </button>
               <button
                 v-else
                 type="button"
-                class="action-btn send-btn"
+                class="send-circle-btn"
+                title="发送 (Enter)"
                 :disabled="!questionInput.trim() || isLoadingConversations || Boolean(activeInterrupt)"
                 @click="handleSend()"
               >
-                <Send :size="14" />
-                <span>发送</span>
+                <ArrowUp :size="16" />
               </button>
             </div>
           </div>
-        </footer>
-      </section>
+        </div>
+      </footer>
+    </section>
 
-      <SseInspector
-        v-if="showInspector"
-        class="inspector-pane"
-        :raw-events="rawEvents"
-        :run-summary="runSummary"
-        :messages="messages"
-        :tool-calls="toolCalls"
-        :interrupt="activeInterrupt"
-        :is-loading="isLoading"
-        :thread-id="stream.threadId.value"
-        @clear-logs="handleClearLogs"
-      />
-    </main>
+    <SseInspector
+      v-if="showInspector"
+      class="monitor-pane"
+      :raw-events="rawEvents"
+      :run-summary="runSummary"
+      :ws-events="wsEvents"
+      :ws-summary="wsSummary"
+      :active-channel="activeChannel"
+      :is-loading="isLoading"
+      @clear-sse-logs="handleClearSseLogs"
+      @clear-ws-logs="handleClearWsLogs"
+      @close="showInspector = false"
+    />
   </div>
 </template>
 
 <style scoped>
-.app-shell {
-  display: flex;
-  flex-direction: column;
+.workspace {
+  display: grid;
+  grid-template-columns: 260px minmax(0, 1fr);
   height: 100vh;
   width: 100vw;
   overflow: hidden;
   background: var(--bg-app);
 }
 
-.top-bar {
-  height: 58px;
-  padding: 0 16px;
-  background: var(--bg-surface);
-  border-bottom: 1px solid var(--border-subtle);
+.workspace.sidebar-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.workspace.with-monitor {
+  grid-template-columns: 260px minmax(0, 1fr) 390px;
+}
+
+.workspace.sidebar-collapsed.with-monitor {
+  grid-template-columns: minmax(0, 1fr) 390px;
+}
+
+.sidebar-pane,
+.monitor-pane {
+  min-height: 0;
+}
+
+.main-stage {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  background: var(--bg-app);
+}
+
+.stage-header {
+  height: 52px;
+  padding: 0 18px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1177,121 +1010,71 @@ function handleKeydown(e: KeyboardEvent): void {
   flex-shrink: 0;
 }
 
-.brand-group {
+.header-left {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 10px;
   min-width: 0;
 }
 
-.brand-logo {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  background: linear-gradient(135deg, #0f172a, #1c64f2);
-  color: #ffffff;
-  display: flex;
+.icon-toggle-btn {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
   flex-shrink: 0;
 }
 
-.brand-title {
-  font-size: 14.5px;
-  font-weight: 700;
+.icon-toggle-btn:hover {
+  background: var(--bg-muted);
   color: var(--text-primary);
-  line-height: 1.2;
 }
 
-.brand-subtitle {
-  font-size: 11.5px;
-  color: var(--text-muted);
+.header-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.brand-subtitle code {
-  font-family: var(--font-mono);
-  color: var(--brand-primary);
-}
-
-.toolbar-right {
+.header-right {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
 }
 
-.endpoint-box {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 8px;
-  border-radius: 8px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-app);
-}
-
-.endpoint-label {
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--text-muted);
-}
-
-.endpoint-input {
-  border: none;
-  background: transparent;
-  outline: none;
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--text-primary);
-  width: 130px;
-}
-
-.session-pill {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  padding: 4px 9px;
-  border-radius: 7px;
-  background: var(--bg-muted);
-  border: 1px solid var(--border-subtle);
-  color: var(--text-secondary);
-  white-space: nowrap;
-}
-
-.session-pill.muted {
-  color: var(--text-muted);
-}
-
-.status-badge {
+.status-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   padding: 4px 10px;
   border-radius: 999px;
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .status-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: currentColor;
 }
 
-.badge-idle {
-  background: var(--bg-muted);
-  color: var(--text-secondary);
-}
-
-.badge-streaming {
+.badge-live {
   background: var(--brand-soft);
-  color: var(--brand-primary);
+  color: var(--brand-hover);
 }
 
-.badge-tool {
+.badge-warn {
   background: var(--warning-soft);
   color: var(--warning);
 }
@@ -1301,368 +1084,124 @@ function handleKeydown(e: KeyboardEvent): void {
   color: var(--danger);
 }
 
-.user-menu-wrap {
+.monitor-toggle-btn {
   position: relative;
-}
-
-.user-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 10px;
+  padding: 6px 11px;
   border-radius: 999px;
-  border: 1px solid #bfdbfe;
-  background: var(--brand-soft);
-  color: #1d4ed8;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.token-key-icon {
-  opacity: 0.75;
-}
-
-.token-popover {
-  position: absolute;
-  top: calc(100% + 8px);
-  right: 0;
-  width: 340px;
-  padding: 14px;
-  border-radius: 12px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.14);
-  z-index: 40;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.popover-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.popover-user {
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--text-primary);
-}
-
-.popover-email {
-  font-size: 11.5px;
-  color: var(--text-muted);
-}
-
-.popover-exp {
-  margin-top: 2px;
-  font-size: 11px;
-  color: var(--text-muted);
-}
-
-.jwt-tag {
-  font-size: 10.5px;
-  font-weight: 600;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: var(--success-soft);
-  color: var(--success);
-  white-space: nowrap;
-}
-
-.token-field {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.token-label {
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
-.token-input-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.token-input {
-  flex: 1;
-  min-width: 0;
-  padding: 6px 8px;
-  border-radius: 7px;
-  border: 1px solid var(--border-strong);
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  color: var(--text-primary);
-}
-
-.token-copy-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 7px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-app);
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-
-.popover-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 6px;
-}
-
-.popover-save-btn {
-  padding: 5px 10px;
-  border-radius: 7px;
-  border: none;
-  background: var(--brand-primary);
-  color: #ffffff;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.popover-close-btn {
-  padding: 5px 10px;
-  border-radius: 7px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   color: var(--text-secondary);
   font-size: 12px;
-  cursor: pointer;
-}
-
-.header-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  color: var(--text-secondary);
-  font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
+  transition: all 0.15s ease;
 }
 
-.header-btn:hover {
+.monitor-toggle-btn:hover {
   background: var(--bg-muted);
   color: var(--text-primary);
 }
 
-.logout-btn:hover {
-  border-color: #fecaca;
-  background: var(--danger-soft);
-  color: var(--danger);
-}
-
-.workspace {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: 240px minmax(0, 1fr);
-}
-
-.workspace.with-inspector {
-  grid-template-columns: 240px minmax(0, 1fr) 410px;
-}
-
-.sidebar-pane {
-  min-height: 0;
-}
-
-.chat-pane {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  min-width: 0;
-}
-
-.chat-subbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 24px;
-  background: var(--bg-surface);
-  border-bottom: 1px solid var(--border-subtle);
-  flex-wrap: wrap;
-}
-
-.subbar-stats,
-.subbar-filters {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 7px;
-}
-
-.subbar-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 9px;
-  border-radius: 999px;
-  background: var(--bg-app);
-  border: 1px solid var(--border-subtle);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--text-secondary);
-}
-
-.subbar-chip.price-chip {
-  background: #fffbeb;
-  border-color: #fde68a;
-  color: #b45309;
-}
-
-.filter-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
-  color: var(--text-secondary);
-  font-size: 11.5px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.filter-pill.active {
+.monitor-toggle-btn.active {
   background: var(--brand-soft);
-  border-color: #bfdbfe;
-  color: var(--brand-primary);
-  font-weight: 600;
+  border-color: var(--brand-border);
+  color: var(--brand-hover);
 }
 
-.empty-filter-hint {
-  margin: 24px auto;
-  padding: 14px 18px;
-  border-radius: 10px;
-  border: 1px dashed var(--border-strong);
-  color: var(--text-muted);
-  font-size: 13px;
-  text-align: center;
+.live-indicator {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--brand-primary);
 }
 
 .chat-scroll {
   flex: 1;
   overflow-y: auto;
-  padding: 20px 24px;
+  padding: 18px 24px 24px;
 }
 
-.empty-state {
-  height: 100%;
+.welcome-stage {
+  min-height: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
-.empty-card {
-  max-width: 620px;
+.welcome-inner {
+  max-width: 600px;
   width: 100%;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: 16px;
-  padding: 28px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   text-align: center;
-  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
+  padding: 20px 12px;
 }
 
-.empty-icon {
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
+.welcome-emblem {
+  width: 52px;
+  height: 52px;
+  border-radius: 16px;
   background: var(--brand-soft);
+  border: 1px solid var(--brand-border);
   color: var(--brand-primary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  margin-bottom: 12px;
+  margin-bottom: 18px;
 }
 
-.empty-card h2 {
-  margin: 0 0 8px;
-  font-size: 18px;
+.welcome-emblem.small {
+  width: 42px;
+  height: 42px;
+  border-radius: 13px;
+  margin-bottom: 14px;
+}
+
+.welcome-heading {
+  margin: 0 0 10px;
+  font-family: var(--font-serif);
+  font-size: 28px;
+  font-weight: 500;
+  color: var(--text-primary);
+  letter-spacing: -0.02em;
+}
+
+.empty-conv-heading {
+  margin: 0 0 18px;
+  font-family: var(--font-serif);
+  font-size: 22px;
+  font-weight: 500;
   color: var(--text-primary);
 }
 
-.empty-card p {
-  margin: 0 0 20px;
-  font-size: 13.5px;
-  line-height: 1.65;
+.welcome-sub {
+  margin: 0 0 22px;
+  font-size: 14px;
   color: var(--text-secondary);
-}
-
-.loading-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 12px;
-  padding: 36px 28px;
-}
-
-.loading-card p {
-  margin: 0;
-}
-
-.loading-history-spinner {
-  width: 24px;
-  height: 24px;
-  border: 3px solid var(--border-subtle);
-  border-top-color: var(--brand-primary);
-  border-radius: 50%;
-  animation: spin 0.8s linear infinite;
-}
-
-.empty-card code {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  background: var(--bg-muted);
-  padding: 2px 5px;
-  border-radius: 5px;
-  color: var(--brand-primary);
-}
-
-.wechat-unselected-card {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
 }
 
 .start-chat-btn {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 9px 18px;
-  margin-bottom: 18px;
-  border-radius: 10px;
+  gap: 7px;
+  padding: 10px 20px;
+  margin-bottom: 24px;
+  border-radius: 999px;
   border: none;
   background: var(--brand-primary);
   color: #ffffff;
   font-size: 13.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: opacity 0.15s ease;
+  transition: background-color 0.15s ease;
 }
 
 .start-chat-btn:hover:not(:disabled) {
-  opacity: 0.92;
+  background: var(--brand-hover);
 }
 
 .start-chat-btn:disabled {
@@ -1678,28 +1217,54 @@ function handleKeydown(e: KeyboardEvent): void {
 }
 
 .prompt-chip {
-  padding: 8px 13px;
+  padding: 8px 14px;
   border-radius: 999px;
   border: 1px solid var(--border-subtle);
-  background: var(--bg-app);
-  color: var(--text-primary);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
   font-size: 12.5px;
   cursor: pointer;
   transition: all 0.15s ease;
 }
 
-.prompt-chip:hover {
-  border-color: var(--brand-primary);
+.prompt-chip:hover:not(:disabled) {
+  border-color: var(--brand-border);
   background: var(--brand-soft);
-  color: var(--brand-primary);
+  color: var(--brand-hover);
+}
+
+.prompt-chip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.loading-history-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 18px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.loading-history-spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--border-subtle);
+  border-top-color: var(--brand-primary);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
 }
 
 .messages-container {
-  max-width: 860px;
+  max-width: 760px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 16px;
 }
 
 .pending-ai-row {
@@ -1709,7 +1274,20 @@ function handleKeydown(e: KeyboardEvent): void {
   gap: 8px;
   font-size: 13px;
   color: var(--text-muted);
+  padding: 4px 2px 4px 42px;
+}
+
+.reconnecting-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--warning);
+  background: var(--warning-soft);
+  border: 1px solid #f0d7a3;
+  border-radius: 10px;
   padding: 8px 12px;
+  margin-left: 42px;
 }
 
 .keepalive-pill {
@@ -1730,35 +1308,14 @@ function handleKeydown(e: KeyboardEvent): void {
   animation: spin 0.8s linear infinite;
 }
 
-.reconnecting-row {
-  color: #b45309;
-  background: #fffbeb;
-  border: 1px solid #fde68a;
-  border-radius: 9px;
-}
-
-.banner-action-btn {
-  padding: 4px 10px;
-  border-radius: 7px;
-  border: 1px solid #bfdbfe;
-  background: #ffffff;
-  color: #1d4ed8;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.banner-action-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
 .error-banner {
-  margin: 0 24px 10px;
+  max-width: 760px;
+  width: calc(100% - 48px);
+  margin: 0 auto 10px;
   padding: 10px 14px;
-  border-radius: 10px;
+  border-radius: 12px;
   background: var(--danger-soft);
-  border: 1px solid #fecaca;
+  border: 1px solid #f2ccc8;
   color: var(--danger);
   font-size: 13px;
   display: flex;
@@ -1773,47 +1330,90 @@ function handleKeydown(e: KeyboardEvent): void {
 }
 
 .error-sync-btn {
-  border-color: #fecaca;
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid #f2ccc8;
+  background: #ffffff;
   color: var(--danger);
-}
-
-.error-banner code {
-  font-family: var(--font-mono);
+  font-size: 12px;
   font-weight: 600;
+  cursor: pointer;
 }
 
 .composer-wrap {
-  padding: 12px 24px 18px;
-  background: linear-gradient(to top, var(--bg-app) 80%, transparent);
+  padding: 6px 24px 20px;
+  flex-shrink: 0;
 }
 
-.composer-box {
-  max-width: 860px;
+.composer-card {
+  max-width: 760px;
   margin: 0 auto;
   background: var(--bg-surface);
   border: 1px solid var(--border-strong);
-  border-radius: 14px;
-  padding: 10px 12px;
-  display: flex;
-  align-items: flex-end;
-  gap: 10px;
-  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+  border-radius: 20px;
+  padding: 12px 14px 10px;
+  box-shadow: 0 4px 20px rgba(20, 20, 19, 0.05);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
-.composer-box:focus-within {
+.composer-card:focus-within {
   border-color: var(--brand-primary);
-  box-shadow: 0 0 0 3px rgba(28, 100, 242, 0.12);
+  box-shadow: 0 4px 22px rgba(217, 119, 87, 0.14);
 }
 
 .composer-input {
-  flex: 1;
+  width: 100%;
   border: none;
   outline: none;
   resize: none;
-  font-size: 14px;
-  line-height: 1.5;
+  font-size: 14.5px;
+  line-height: 1.55;
   color: var(--text-primary);
   background: transparent;
+}
+
+.composer-input::placeholder {
+  color: var(--text-muted);
+}
+
+.composer-toolbar {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.channel-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--bg-muted);
+  gap: 2px;
+}
+
+.channel-btn {
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.channel-btn.active {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px rgba(20, 20, 19, 0.08);
+}
+
+.channel-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .composer-actions {
@@ -1821,59 +1421,83 @@ function handleKeydown(e: KeyboardEvent): void {
   align-items: center;
 }
 
-.action-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 14px;
-  border-radius: 9px;
+.send-circle-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
   border: none;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.send-btn {
   background: var(--brand-primary);
   color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.15s ease, transform 0.12s ease;
 }
 
-.send-btn:disabled {
+.send-circle-btn:hover:not(:disabled) {
+  background: var(--brand-hover);
+}
+
+.send-circle-btn:disabled {
   background: var(--bg-subtle);
   color: var(--text-muted);
   cursor: not-allowed;
 }
 
 .stop-btn {
-  background: var(--danger);
-  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-muted);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
 }
 
-.inspector-pane {
-  min-height: 0;
+.stop-btn:hover {
+  background: var(--danger-soft);
+  border-color: #f2ccc8;
+  color: var(--danger);
 }
 
 @media (max-width: 1120px) {
-  .workspace.with-inspector {
-    grid-template-columns: 200px minmax(0, 1fr);
+  .workspace.with-monitor {
+    grid-template-columns: 240px minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr) 300px;
   }
 
-  .inspector-pane {
+  .workspace.sidebar-collapsed.with-monitor {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) 300px;
+  }
+
+  .monitor-pane {
     grid-column: 1 / -1;
   }
 }
 
 @media (max-width: 780px) {
-  .workspace,
-  .workspace.with-inspector {
+  .workspace {
+    grid-template-columns: 1fr;
+    grid-template-rows: 170px minmax(0, 1fr);
+  }
+
+  .workspace.with-monitor {
     grid-template-columns: 1fr;
     grid-template-rows: 170px minmax(0, 1fr) 260px;
   }
 
-  .brand-subtitle,
-  .endpoint-box {
-    display: none;
+  .workspace.sidebar-collapsed {
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .workspace.sidebar-collapsed.with-monitor {
+    grid-template-rows: minmax(0, 1fr) 260px;
   }
 }
 </style>

@@ -23,7 +23,9 @@ class ConversationMessageMapper:
         self.db = db
 
     async def _lock_thread(self, user_id: UUID, thread_id: str) -> None:
-        """使用与消息序号触发器相同的锁，串行执行该会话的写操作。"""
+        """事务内串行化同一会话的写操作，避免消息序号竞争和写入、软删除交错。"""
+        # 复用消息序号触发器的 advisory lock；事务提交或回滚时由 PostgreSQL 释放。
+        # 它保护数据库写入，与跨请求保护 Agent 执行的 Redis 会话锁作用范围不同。
         key = f"{user_id}:{thread_id}"
         await self.db.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(key, 0))))
 

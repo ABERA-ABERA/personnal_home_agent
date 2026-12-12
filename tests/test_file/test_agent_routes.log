@@ -1,45 +1,45 @@
-2026-12-10 23:18:35,654 INFO ========== test_interrupt_leaves_reply_unsaved_and_releases_lease ==========
-2026-12-10 23:18:35,654 INFO 测试功能：审批中断时保留用户问题，释放租约供后续恢复使用。
-2026-12-10 23:18:37,728 INFO 审批中断：HTTP 200 body='id: 7415fe16-824a-42c6-8438-301d1019782a:1796912317705-0\nevent: text_delta\ndata: {"delta": "回复片段"}\n\nid: 7415fe16-824a-42c6-8438-301d1019782a:1796912317710-0\nevent: interrupt\ndata: {"items": [{"id": "pending", "value": {}}]}\n\n' 写入=[(0, '需要审批')] 流程=['save:0', 'commit', 'publish', 'run', 'stream_closed']
-2026-12-10 23:18:37,758 INFO 测试结束：test_interrupt_leaves_reply_unsaved_and_releases_lease
-2026-12-10 23:18:37,767 INFO ========== test_lease_loss_stops_upstream_and_sends_error ==========
-2026-12-10 23:18:37,767 INFO 测试功能：锁续期失败时中止等待中的 Agent 调用并发送 SSE 错误事件。
-2026-12-10 23:18:37,813 INFO Redis 续期失败：HTTP 200 body='event: text_delta\ndata: {"delta": "回复片段"}\n\nevent: error\ndata: {"message": "会话执行锁已失效，请重试。"}\n\n' 流程=['lock', 'run', 'stream_closed', 'release']
-2026-12-10 23:18:37,818 INFO 测试结束：test_lease_loss_stops_upstream_and_sends_error
-2026-12-10 23:18:37,823 INFO ========== test_publish_failure_returns_503_without_duplicate_write ==========
-2026-12-10 23:18:37,823 INFO 测试功能：发布失败时报告 503，同一问题的短时间重试不会再次落库。
-2026-12-10 23:18:37,942 INFO 发布失败：HTTP 503，重试 HTTP 200，用户消息数=1
-2026-12-10 23:18:37,962 INFO 测试结束：test_publish_failure_returns_503_without_duplicate_write
-2026-12-10 23:18:37,968 INFO ========== test_queued_sse_heartbeats_while_waiting ==========
-2026-12-10 23:18:37,968 INFO 测试功能：Redis Stream 暂无事件时，SSE 用注释帧保活。
-2026-12-10 23:18:38,479 INFO 心跳：HTTP 200，收到注释帧=True
-2026-12-10 23:18:38,498 INFO 测试结束：test_queued_sse_heartbeats_while_waiting
-2026-12-10 23:18:38,508 INFO ========== test_resume_rejects_stale_approval_and_sends_command_without_new_user_message ==========
-2026-12-10 23:18:38,508 INFO 测试功能：恢复审批核对 interrupt_id，匹配时发送 Command 并保存最终回复。
-2026-12-10 23:18:38,543 INFO POST resume：失效 HTTP 409、有效 HTTP 200 写入=[(1, '最终回答')] 流程=['lock', 'release', 'lock', 'run', 'save:1', 'commit', 'stream_closed', 'release']
-2026-12-10 23:18:38,549 INFO 测试结束：test_resume_rejects_stale_approval_and_sends_command_without_new_user_message
-2026-12-10 23:18:38,553 INFO ========== test_sse_disconnect_keeps_worker_running_and_rejects_concurrent_request ==========
-2026-12-10 23:18:38,553 INFO 测试功能：客户端断开只结束读流，后台仍可完成，其他问题不能并发执行。
-2026-12-10 23:18:38,929 INFO Agent 运行期间 Stream TTL=3599988 ms，尚未进入终止后的保留窗口
-2026-12-10 23:18:38,978 INFO SSE 断线：首帧 HTTP 200 并发 HTTP 409 后台流程=['save:0', 'commit', 'publish', 'run', 'save:1', 'commit', 'stream_closed']
-2026-12-10 23:18:39,002 INFO 测试结束：test_sse_disconnect_keeps_worker_running_and_rejects_concurrent_request
-2026-12-10 23:18:39,011 INFO ========== test_sse_persists_messages_and_releases_lease ==========
-2026-12-10 23:18:39,011 INFO 测试功能：SSE 在运行 Agent 前提交用户问题，正常完成后保存回复。
-2026-12-10 23:18:39,419 INFO GET SSE：HTTP 200 headers=text/event-stream; charset=utf-8 body='id: 80a529d2-fd83-4d9c-aad9-8ab4b35758b4:1796912319389-0\nevent: text_delta\ndata: {"delta": "回复片段"}\n\nid: 80a529d2-fd83-4d9c-aad9-8ab4b35758b4:1796912319395-0\nevent: done\ndata: {}\n\n' 流程=['save:0', 'commit', 'publish', 'run', 'save:1', 'commit', 'stream_closed'] 写入=[(0, '你好'), (1, '最终回答')]
-2026-12-10 23:18:39,429 INFO 写入 done 后 Stream TTL=299971 ms，去重键 TTL=59968 ms
-2026-12-10 23:18:39,462 INFO 重复输入及投递：HTTP 200 发布次数=1 Agent 次数=1
-2026-12-10 23:18:39,480 INFO 测试结束：test_sse_persists_messages_and_releases_lease
-2026-12-10 23:18:39,488 INFO ========== test_sse_resume_uses_event_cursor_and_checks_owner_and_retention ==========
-2026-12-10 23:18:39,488 INFO 测试功能：断线续读只返回游标后的事件，并检查用户归属和流保留期。
-2026-12-10 23:18:40,013 INFO SSE 游标续读 HTTP=200，已读完 HTTP=200，他人会话 HTTP=404，过期 HTTP=410，发布次数=1
-2026-12-10 23:18:40,030 INFO 测试结束：test_sse_resume_uses_event_cursor_and_checks_owner_and_retention
-2026-12-10 23:18:40,040 INFO ========== test_websocket_uses_the_same_service_and_json_events ==========
-2026-12-10 23:18:40,040 INFO 测试功能：WebSocket 的请求和响应沿用原有路径及 JSON 事件格式。
-2026-12-10 23:18:40,058 INFO WebSocket：事件=[{'type': 'text_delta', 'data': {'delta': '回复片段'}}, {'type': 'done', 'data': {}}] 写入=[(0, 'WS 问题'), (1, '最终回答')] 流程=['lock', 'save:0', 'commit', 'run', 'save:1', 'commit', 'stream_closed', 'release']
-2026-12-10 23:18:40,064 INFO 测试结束：test_websocket_uses_the_same_service_and_json_events
-2026-12-10 23:18:40,069 INFO ========== test_xread_timeout_sends_heartbeat_then_continues_at_same_cursor ==========
-2026-12-10 23:18:40,069 INFO 测试功能：单次阻塞读取超时会发送心跳，恢复后继续读取原任务。
-2026-12-10 23:18:40,342 INFO 首次 XREAD 未返回，游标=[{'personal_agent:agent_chat:stream:5d8eb692-5e94-44fe-b661-b97037afc0b8': '0-0'}, {'personal_agent:agent_chat:stream:5d8eb692-5e94-44fe-b661-b97037afc0b8': '0-0'}]，事件=[None, {'type': 'done', 'data': {}, 'id': '5d8eb692-5e94-44fe-b661-b97037afc0b8:1-0'}]
-2026-12-10 23:18:40,345 INFO 测试结束：test_xread_timeout_sends_heartbeat_then_continues_at_same_cursor
-2026-12-10 23:18:40,373 INFO MQ 退避：第四次成功=True 发布次数=4 退避秒数=[1, 2, 4]
-2026-12-10 23:18:40,390 INFO MQ 退避：第四次成功=False 发布次数=4 退避秒数=[1, 2, 4]
+2026-12-11 23:22:21,579 INFO ========== test_interrupt_leaves_reply_unsaved_and_releases_lease ==========
+2026-12-11 23:22:21,579 INFO 测试功能：审批中断时保留用户问题，释放租约供后续恢复使用。
+2026-12-11 23:22:25,291 INFO 审批中断：HTTP 200 body='id: a8582636-5791-4623-a1f9-38470e0e7b00:1796998945201-0\nevent: text_delta\ndata: {"delta": "回复片段"}\n\nid: a8582636-5791-4623-a1f9-38470e0e7b00:1796998945246-0\nevent: interrupt\ndata: {"items": [{"id": "pending", "value": {}}]}\n\n' 写入=[(0, '需要审批')] 流程=['save:0', 'commit', 'publish', 'run', 'stream_closed']
+2026-12-11 23:22:25,341 INFO 测试结束：test_interrupt_leaves_reply_unsaved_and_releases_lease
+2026-12-11 23:22:25,351 INFO ========== test_lease_loss_stops_upstream_and_sends_error ==========
+2026-12-11 23:22:25,351 INFO 测试功能：锁续期失败时中止等待中的 Agent 调用并发送 SSE 错误事件。
+2026-12-11 23:22:25,493 INFO Redis 续期失败：HTTP 200 body='event: text_delta\ndata: {"delta": "回复片段"}\n\nevent: error\ndata: {"message": "会话执行锁已失效，请重试。"}\n\n' 流程=['lock', 'run', 'stream_closed', 'release']
+2026-12-11 23:22:25,520 INFO 测试结束：test_lease_loss_stops_upstream_and_sends_error
+2026-12-11 23:22:25,566 INFO ========== test_publish_failure_returns_503_without_duplicate_write ==========
+2026-12-11 23:22:25,566 INFO 测试功能：发布失败时报告 503，同一问题的短时间重试不会再次落库。
+2026-12-11 23:22:25,744 INFO 发布失败：HTTP 503，重试 HTTP 200，用户消息数=1
+2026-12-11 23:22:25,774 INFO 测试结束：test_publish_failure_returns_503_without_duplicate_write
+2026-12-11 23:22:25,783 INFO ========== test_queued_sse_heartbeats_while_waiting ==========
+2026-12-11 23:22:25,784 INFO 测试功能：Redis Stream 暂无事件时，SSE 用注释帧保活。
+2026-12-11 23:22:26,314 INFO 心跳：HTTP 200，收到注释帧=True
+2026-12-11 23:22:26,338 INFO 测试结束：test_queued_sse_heartbeats_while_waiting
+2026-12-11 23:22:26,348 INFO ========== test_resume_rejects_stale_approval_and_sends_command_without_new_user_message ==========
+2026-12-11 23:22:26,348 INFO 测试功能：恢复审批核对 interrupt_id，匹配时发送 Command 并保存最终回复。
+2026-12-11 23:22:26,390 INFO POST resume：失效 HTTP 409、有效 HTTP 200 写入=[(1, '最终回答')] 流程=['lock', 'release', 'lock', 'run', 'save:1', 'commit', 'stream_closed', 'release']
+2026-12-11 23:22:26,394 INFO 测试结束：test_resume_rejects_stale_approval_and_sends_command_without_new_user_message
+2026-12-11 23:22:26,400 INFO ========== test_sse_disconnect_keeps_worker_running_and_rejects_concurrent_request ==========
+2026-12-11 23:22:26,400 INFO 测试功能：客户端断开只结束读流，后台仍可完成，其他问题不能并发执行。
+2026-12-11 23:22:26,927 INFO Agent 运行期间 Stream TTL=3599964 ms，尚未进入终止后的保留窗口
+2026-12-11 23:22:27,016 INFO SSE 断线：首帧 HTTP 200 并发 HTTP 409 后台流程=['save:0', 'commit', 'publish', 'run', 'save:1', 'commit', 'stream_closed']
+2026-12-11 23:22:27,045 INFO 测试结束：test_sse_disconnect_keeps_worker_running_and_rejects_concurrent_request
+2026-12-11 23:22:27,056 INFO ========== test_sse_persists_messages_and_releases_lease ==========
+2026-12-11 23:22:27,056 INFO 测试功能：SSE 在运行 Agent 前提交用户问题，正常完成后保存回复。
+2026-12-11 23:22:27,487 INFO GET SSE：HTTP 200 headers=text/event-stream; charset=utf-8 body='id: 30dda3de-594b-496c-9cf3-7798161f10c6:1796998947461-0\nevent: text_delta\ndata: {"delta": "回复片段"}\n\nid: 30dda3de-594b-496c-9cf3-7798161f10c6:1796998947467-0\nevent: done\ndata: {}\n\n' 流程=['save:0', 'commit', 'publish', 'run', 'save:1', 'commit', 'stream_closed'] 写入=[(0, '你好'), (1, '最终回答')]
+2026-12-11 23:22:27,503 INFO 写入 done 后 Stream TTL=299971 ms，去重键 TTL=59966 ms
+2026-12-11 23:22:27,565 INFO 重复输入及投递：HTTP 200 发布次数=1 Agent 次数=1
+2026-12-11 23:22:27,588 INFO 测试结束：test_sse_persists_messages_and_releases_lease
+2026-12-11 23:22:27,597 INFO ========== test_sse_resume_uses_event_cursor_and_checks_owner_and_retention ==========
+2026-12-11 23:22:27,597 INFO 测试功能：断线续读只返回游标后的事件，并检查用户归属和流保留期。
+2026-12-11 23:22:28,511 INFO SSE 游标续读 HTTP=200，已读完 HTTP=200，他人会话 HTTP=404，过期 HTTP=410，发布次数=1
+2026-12-11 23:22:28,567 INFO 测试结束：test_sse_resume_uses_event_cursor_and_checks_owner_and_retention
+2026-12-11 23:22:28,589 INFO ========== test_websocket_uses_the_same_service_and_json_events ==========
+2026-12-11 23:22:28,589 INFO 测试功能：WebSocket 的请求和响应沿用原有路径及 JSON 事件格式。
+2026-12-11 23:22:28,634 INFO WebSocket：事件=[{'type': 'text_delta', 'data': {'delta': '回复片段'}}, {'type': 'done', 'data': {}}] 写入=[(0, 'WS 问题'), (1, '最终回答')] 流程=['lock', 'save:0', 'commit', 'run', 'save:1', 'commit', 'stream_closed', 'release']
+2026-12-11 23:22:28,644 INFO 测试结束：test_websocket_uses_the_same_service_and_json_events
+2026-12-11 23:22:28,657 INFO ========== test_xread_timeout_sends_heartbeat_then_continues_at_same_cursor ==========
+2026-12-11 23:22:28,657 INFO 测试功能：单次阻塞读取超时会发送心跳，恢复后继续读取原任务。
+2026-12-11 23:22:28,946 INFO 首次 XREAD 未返回，游标=[{'personal_agent:agent_chat:stream:b765c970-9af1-4432-89c5-7cb6b4b51657': '0-0'}, {'personal_agent:agent_chat:stream:b765c970-9af1-4432-89c5-7cb6b4b51657': '0-0'}]，事件=[None, {'type': 'done', 'data': {}, 'id': 'b765c970-9af1-4432-89c5-7cb6b4b51657:1-0'}]
+2026-12-11 23:22:28,957 INFO 测试结束：test_xread_timeout_sends_heartbeat_then_continues_at_same_cursor
+2026-12-11 23:22:29,027 INFO MQ 退避：第四次成功=True 发布次数=4 退避秒数=[1, 2, 4]
+2026-12-11 23:22:29,073 INFO MQ 退避：第四次成功=False 发布次数=4 退避秒数=[1, 2, 4]

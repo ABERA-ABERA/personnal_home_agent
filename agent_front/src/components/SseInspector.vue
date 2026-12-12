@@ -1,33 +1,56 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import type { BaseMessage } from '@langchain/core/messages'
-import type { AssembledToolCall } from '@langchain/vue'
-import { Activity, Code2, Layers, Trash2 } from 'lucide-vue-next'
-import type { RawSseLogItem, StreamRunSummary } from '../types/stream'
+import { computed, ref, watch } from 'vue'
+import { Activity, Radio, Trash2, X } from 'lucide-vue-next'
+import type {
+  ChatTransportChannel,
+  RawSseLogItem,
+  RawWsLogItem,
+  StreamRunSummary,
+  WsMonitorSummary,
+} from '../types/stream'
 
 const props = defineProps<{
   rawEvents: RawSseLogItem[]
   runSummary: StreamRunSummary | null
-  messages: BaseMessage[]
-  toolCalls: AssembledToolCall[]
-  interrupt?: { id?: string; value?: unknown }
+  wsEvents: RawWsLogItem[]
+  wsSummary: WsMonitorSummary | null
+  activeChannel: ChatTransportChannel
   isLoading: boolean
-  threadId: string | null
 }>()
 
 const emit = defineEmits<{
-  clearLogs: []
+  clearSseLogs: []
+  clearWsLogs: []
+  close: []
 }>()
 
-const activeTab = ref<'sse' | 'langchain'>('sse')
+const activeTab = ref<ChatTransportChannel>(props.activeChannel)
 const mergeTextDeltas = ref(false)
+
+watch(
+  () => props.activeChannel,
+  (next) => {
+    activeTab.value = next
+  },
+)
 
 interface DisplayLogItem {
   id: string
+  eventId?: string
   seqLabel: string
   event: RawSseLogItem['event']
   elapsedMs: number
   mergedCount: number
+  dataPreview: string
+}
+
+interface DisplayWsItem {
+  id: string
+  seqLabel: string
+  direction: RawWsLogItem['direction']
+  directionBadge: string
+  event: string
+  elapsedMs: number
   dataPreview: string
 }
 
@@ -64,6 +87,7 @@ const displayEvents = computed<DisplayLogItem[]>(() => {
   if (!mergeTextDeltas.value) {
     return props.rawEvents.map((item) => ({
       id: item.id,
+      eventId: item.eventId,
       seqLabel: `#${item.seq}`,
       event: item.event,
       elapsedMs: item.elapsedMs,
@@ -89,6 +113,7 @@ const displayEvents = computed<DisplayLogItem[]>(() => {
           ? (item.data as { delta: string }).delta
           : ''
       prev.mergedCount += 1
+      prev.eventId = item.eventId ?? prev.eventId
       prev.elapsedMs = item.elapsedMs
       prev.dataPreview = safeJsonStringify({
         delta: `${prevObj.delta ?? ''}${currDelta}`,
@@ -98,6 +123,7 @@ const displayEvents = computed<DisplayLogItem[]>(() => {
 
     grouped.push({
       id: item.id,
+      eventId: item.eventId,
       seqLabel: `#${item.seq}`,
       event: item.event,
       elapsedMs: item.elapsedMs,
@@ -108,285 +134,297 @@ const displayEvents = computed<DisplayLogItem[]>(() => {
   return grouped
 })
 
-const langchainStateSnapshot = computed(() => {
-  return safeJsonStringify(
-    {
-      threadId: props.threadId,
-      isLoading: props.isLoading,
-      messagesCount: props.messages.length,
-      messages: props.messages.map((msg) => ({
-        id: msg.id,
-        class: msg.constructor?.name ?? msg.getType(),
-        type: msg.getType(),
-        content: msg.content,
-        ...('usage_metadata' in msg && msg.usage_metadata
-          ? { usage_metadata: msg.usage_metadata }
-          : {}),
-        ...(msg.additional_kwargs?.conversation_message
-          ? { conversation_message: msg.additional_kwargs.conversation_message }
-          : {}),
-        ...('tool_calls' in msg && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0
-          ? { tool_calls: msg.tool_calls }
-          : {}),
-      })),
-      toolCallsCount: props.toolCalls.length,
-      toolCalls: props.toolCalls.map((tc) => ({
-        callId: tc.callId,
-        name: tc.name,
-        status: tc.status,
-        input: tc.input,
-        output: tc.output,
-      })),
-      interrupt: props.interrupt ?? null,
-    },
-    2,
-  )
-})
+const displayWsEvents = computed<DisplayWsItem[]>(() =>
+  props.wsEvents.map((item) => ({
+    id: item.id,
+    seqLabel: `#${item.seq}`,
+    direction: item.direction,
+    directionBadge:
+      item.direction === 'send' ? '↑ SEND' : item.direction === 'recv' ? '↓ RECV' : '● STATE',
+    event: item.event,
+    elapsedMs: item.elapsedMs,
+    dataPreview: safeJsonStringify(item.data),
+  })),
+)
 </script>
 
 <template>
-  <aside class="inspector-panel">
-    <div class="inspector-header">
-      <div class="inspector-tabs">
+  <aside class="monitor-panel">
+    <div class="monitor-header">
+      <div class="monitor-tabs">
         <button
           type="button"
           class="tab-btn"
           :class="{ active: activeTab === 'sse' }"
           @click="activeTab = 'sse'"
         >
-          <Activity :size="14" />
-          <span>原始 SSE 流</span>
+          <Activity :size="13" />
+          <span>SSE 监控</span>
           <span class="tab-count">{{ rawEvents.length }}</span>
         </button>
         <button
           type="button"
           class="tab-btn"
-          :class="{ active: activeTab === 'langchain' }"
-          @click="activeTab = 'langchain'"
+          :class="{ active: activeTab === 'ws' }"
+          @click="activeTab = 'ws'"
         >
-          <Layers :size="14" />
-          <span>LangChain UI 状态</span>
-          <span class="tab-count">{{ messages.length }}</span>
+          <Radio :size="13" />
+          <span>WebSocket 监控</span>
+          <span class="tab-count">{{ wsEvents.length }}</span>
         </button>
       </div>
 
-      <button
-        v-if="activeTab === 'sse' && rawEvents.length > 0"
-        type="button"
-        class="icon-btn"
-        title="清空 SSE 日志"
-        @click="emit('clearLogs')"
-      >
-        <Trash2 :size="14" />
-      </button>
-    </div>
-
-    <div v-if="runSummary" class="run-summary-card">
-      <div class="summary-row">
-        <span class="summary-label">请求地址</span>
-        <code class="summary-url">{{ runSummary.requestUrl }}</code>
-      </div>
-      <div class="summary-row">
-        <span class="summary-label">Authorization 请求头</span>
-        <code class="summary-auth" :class="{ missing: !runSummary.authHeader }">
-          {{ runSummary.authHeader || '未携带 Token' }}
-        </code>
-      </div>
-      <div v-if="runSummary.lastEventId" class="summary-row">
-        <span class="summary-label">SSE 游标 (Last-Event-ID)</span>
-        <code class="summary-url">{{ runSummary.lastEventId }}</code>
-      </div>
-      <div class="summary-metrics">
-        <span class="metric-pill mode-pill">{{ runModeLabel }}</span>
-        <span class="metric-pill" :class="`state-${runSummary.status}`">
-          {{ runSummary.status }}
-        </span>
-        <span v-if="runSummary.reconnectAttempt" class="metric-text keepalive-text">
-          自动重连 {{ runSummary.reconnectAttempt }} 次
-        </span>
-        <span v-if="runSummary.httpStatus" class="metric-pill http-err-pill">
-          HTTP {{ runSummary.httpStatus }}
-        </span>
-        <span class="metric-text">事件 {{ runSummary.eventCount }}</span>
-        <span
-          v-if="runSummary.keepaliveCount > 0"
-          class="metric-text keepalive-text"
-          :title="formatKeepaliveTime(runSummary.lastKeepaliveAt)"
+      <div class="header-actions">
+        <button
+          v-if="activeTab === 'sse' && rawEvents.length > 0"
+          type="button"
+          class="icon-btn"
+          title="清空 SSE 日志"
+          @click="emit('clearSseLogs')"
         >
-          保活心跳 {{ runSummary.keepaliveCount }}
-        </span>
-        <span class="metric-text">文本块 {{ runSummary.textChunkCount }}</span>
-        <span v-if="runSummary.imageCount > 0" class="metric-text">图片 {{ runSummary.imageCount }}</span>
-        <span class="metric-text">工具 {{ runSummary.toolCallCount }}</span>
-      </div>
-    </div>
-
-    <div v-if="activeTab === 'sse'" class="inspector-toolbar">
-      <label class="checkbox-label">
-        <input v-model="mergeTextDeltas" type="checkbox" />
-        <span>合并连续 <code>text_delta</code> 分片便于阅读</span>
-      </label>
-    </div>
-
-    <div v-if="activeTab === 'sse'" class="inspector-scroll">
-      <div v-if="displayEvents.length === 0" class="empty-inspector">
-        <Code2 :size="24" />
-        <p>发送一条消息后，这里会实时打印 FastAPI <code>/chat/stream</code> 返回的每一帧 SSE 事件（<code>text_delta</code>、<code>content_block</code>、<code>tool_start</code>、<code>tool_end</code>、<code>done</code>）。</p>
-      </div>
-
-      <div v-else class="event-list">
-        <div
-          v-for="item in displayEvents"
-          :key="item.id"
-          class="event-item"
-          :class="`evt-${item.event}`"
+          <Trash2 :size="13" />
+        </button>
+        <button
+          v-else-if="activeTab === 'ws' && wsEvents.length > 0"
+          type="button"
+          class="icon-btn"
+          title="清空 WebSocket 日志"
+          @click="emit('clearWsLogs')"
         >
-          <div class="event-item-top">
-            <div class="event-badges">
-              <span class="event-seq">{{ item.seqLabel }}</span>
-              <span class="event-type-badge">{{ item.event }}</span>
-              <span v-if="item.mergedCount > 1" class="merged-badge">
-                ×{{ item.mergedCount }}
-              </span>
-            </div>
-            <span class="event-time">+{{ item.elapsedMs }}ms</span>
-          </div>
-          <pre class="event-data">{{ item.dataPreview }}</pre>
+          <Trash2 :size="13" />
+        </button>
+        <button
+          type="button"
+          class="icon-btn"
+          title="收起监控面板"
+          @click="emit('close')"
+        >
+          <X :size="14" />
+        </button>
+      </div>
+    </div>
+
+    <!-- SSE Monitor Tab -->
+    <template v-if="activeTab === 'sse'">
+      <div v-if="runSummary" class="summary-card">
+        <div class="summary-metrics">
+          <span class="metric-pill mode-pill">{{ runModeLabel }}</span>
+          <span class="metric-pill" :class="`state-${runSummary.status}`">
+            {{ runSummary.status }}
+          </span>
+          <span v-if="runSummary.httpStatus" class="metric-pill http-err-pill">
+            HTTP {{ runSummary.httpStatus }}
+          </span>
+          <span class="metric-text">事件 {{ runSummary.eventCount }}</span>
+          <span
+            v-if="runSummary.keepaliveCount > 0"
+            class="metric-text keepalive-text"
+            :title="formatKeepaliveTime(runSummary.lastKeepaliveAt)"
+          >
+            保活心跳 {{ runSummary.keepaliveCount }}
+          </span>
+          <span v-if="runSummary.reconnectAttempt" class="metric-text keepalive-text">
+            自动重连 {{ runSummary.reconnectAttempt }} 次
+          </span>
+          <span class="metric-text">文本 {{ runSummary.textChunkCount }}</span>
+          <span v-if="runSummary.imageCount > 0" class="metric-text">图片 {{ runSummary.imageCount }}</span>
+          <span class="metric-text">工具 {{ runSummary.toolCallCount }}</span>
+        </div>
+
+        <div v-if="runSummary.lastEventId" class="cursor-row">
+          <span class="cursor-label">游标</span>
+          <code class="cursor-val" :title="runSummary.lastEventId">{{ runSummary.lastEventId }}</code>
         </div>
       </div>
-    </div>
 
-    <div v-else class="inspector-scroll">
-      <pre class="langchain-json">{{ langchainStateSnapshot }}</pre>
-    </div>
+      <div class="monitor-toolbar">
+        <label class="checkbox-label">
+          <input v-model="mergeTextDeltas" type="checkbox" />
+          <span>合并连续 <code>text_delta</code> 分片</span>
+        </label>
+      </div>
+
+      <div class="monitor-scroll">
+        <div v-if="displayEvents.length === 0" class="empty-monitor">
+          <Activity :size="22" />
+          <p>暂无 SSE 实时事件。发送消息后，这里将实时显示文本分片、保活心跳与游标状态。</p>
+        </div>
+
+        <div v-else class="event-list">
+          <div
+            v-for="item in displayEvents"
+            :key="item.id"
+            class="event-item"
+            :class="`evt-${item.event}`"
+          >
+            <div class="event-item-top">
+              <div class="event-badges">
+                <span class="event-seq">{{ item.seqLabel }}</span>
+                <span class="event-type-badge">{{ item.event }}</span>
+                <span v-if="item.mergedCount > 1" class="merged-badge">
+                  ×{{ item.mergedCount }}
+                </span>
+              </div>
+              <span class="event-time">+{{ item.elapsedMs }}ms</span>
+            </div>
+            <pre class="event-data">{{ item.dataPreview }}</pre>
+          </div>
+        </div>
+      </div>
+    </template>
+
+    <!-- WebSocket Monitor Tab -->
+    <template v-else>
+      <div class="summary-card">
+        <div class="summary-metrics">
+          <span class="metric-pill mode-pill">/ws/chat</span>
+          <span class="metric-pill" :class="`state-${wsSummary?.status ?? 'idle'}`">
+            {{ wsSummary?.status ?? 'idle' }}
+          </span>
+          <span v-if="wsSummary?.closeCode" class="metric-pill">
+            code {{ wsSummary.closeCode }}
+          </span>
+          <span class="metric-text">发送 {{ wsSummary?.sentCount ?? 0 }}</span>
+          <span class="metric-text">接收 {{ wsSummary?.receivedCount ?? 0 }}</span>
+        </div>
+        <div v-if="wsSummary?.errorMessage || wsSummary?.closeReason" class="ws-reason">
+          {{ wsSummary.errorMessage || wsSummary.closeReason }}
+        </div>
+      </div>
+
+      <div class="monitor-scroll">
+        <div v-if="displayWsEvents.length === 0" class="empty-monitor">
+          <Radio :size="22" />
+          <p>暂无 WebSocket 帧日志。可在输入框左下角切换为 WebSocket 通道进行测试与观测。</p>
+        </div>
+
+        <div v-else class="event-list">
+          <div
+            v-for="item in displayWsEvents"
+            :key="item.id"
+            class="event-item"
+            :class="`ws-${item.direction}`"
+          >
+            <div class="event-item-top">
+              <div class="event-badges">
+                <span class="event-seq">{{ item.seqLabel }}</span>
+                <span class="ws-dir-badge" :class="`dir-${item.direction}`">
+                  {{ item.directionBadge }}
+                </span>
+                <span class="event-type-badge">{{ item.event }}</span>
+              </div>
+              <span class="event-time">+{{ item.elapsedMs }}ms</span>
+            </div>
+            <pre class="event-data">{{ item.dataPreview }}</pre>
+          </div>
+        </div>
+      </div>
+    </template>
   </aside>
 </template>
 
 <style scoped>
-.inspector-panel {
+.monitor-panel {
   display: flex;
   flex-direction: column;
   height: 100%;
-  background: #0f172a;
-  color: #e2e8f0;
-  border-left: 1px solid #1e293b;
+  background: var(--bg-sidebar);
+  color: var(--text-primary);
+  border-left: 1px solid var(--border-subtle);
   min-width: 0;
 }
 
-.inspector-header {
+.monitor-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 12px;
-  border-bottom: 1px solid #1e293b;
   gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
 }
 
-.inspector-tabs {
+.monitor-tabs {
   display: flex;
-  gap: 6px;
+  gap: 4px;
 }
 
 .tab-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
+  gap: 5px;
+  padding: 5px 9px;
   border-radius: 8px;
   border: 1px solid transparent;
   background: transparent;
-  color: #94a3b8;
-  font-size: 12.5px;
+  color: var(--text-secondary);
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.15s ease;
 }
 
 .tab-btn:hover {
-  color: #f8fafc;
-  background: #1e293b;
+  color: var(--text-primary);
+  background: var(--bg-muted);
 }
 
 .tab-btn.active {
-  color: #f8fafc;
-  background: #1e293b;
-  border-color: #334155;
+  color: var(--text-primary);
+  background: var(--bg-muted);
+  border-color: var(--border-subtle);
+  font-weight: 600;
 }
 
 .tab-count {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 10.5px;
   padding: 1px 6px;
   border-radius: 999px;
-  background: #334155;
-  color: #e2e8f0;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .icon-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 26px;
+  height: 26px;
   border-radius: 7px;
-  border: 1px solid #334155;
-  background: #1e293b;
-  color: #94a3b8;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
   cursor: pointer;
 }
 
 .icon-btn:hover {
-  color: #f8fafc;
-  border-color: #475569;
+  background: var(--bg-muted);
+  color: var(--text-primary);
 }
 
-.run-summary-card {
+.summary-card {
   margin: 10px 12px 0;
   padding: 10px 12px;
-  border-radius: 10px;
-  background: #1e293b;
-  border: 1px solid #334155;
+  border-radius: 11px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
   gap: 7px;
-}
-
-.summary-row {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.summary-label {
-  font-size: 10.5px;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: #94a3b8;
-}
-
-.summary-url {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  color: #93c5fd;
-  word-break: break-all;
-}
-
-.summary-auth {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: #86efac;
-  word-break: break-all;
-}
-
-.summary-auth.missing {
-  color: #fca5a5;
 }
 
 .summary-metrics {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
   font-size: 11.5px;
 }
 
@@ -396,207 +434,244 @@ const langchainStateSnapshot = computed(() => {
   padding: 2px 7px;
   border-radius: 999px;
   font-weight: 600;
-  background: #334155;
-  color: #f8fafc;
-}
-
-.metric-pill.state-streaming {
-  background: rgba(37, 99, 235, 0.25);
-  color: #93c5fd;
-}
-
-.metric-pill.state-reconnecting {
-  background: rgba(245, 158, 11, 0.25);
-  color: #fcd34d;
-}
-
-.metric-pill.state-completed {
-  background: rgba(22, 163, 74, 0.25);
-  color: #86efac;
-}
-
-.metric-pill.state-interrupted {
-  background: rgba(245, 158, 11, 0.25);
-  color: #fcd34d;
-}
-
-.metric-pill.state-error {
-  background: rgba(220, 38, 38, 0.25);
-  color: #fca5a5;
-}
-
-.metric-pill.state-aborted {
-  background: rgba(148, 163, 184, 0.25);
-  color: #cbd5e1;
+  background: var(--bg-muted);
+  color: var(--text-secondary);
 }
 
 .metric-pill.mode-pill {
-  background: rgba(56, 189, 248, 0.16);
-  color: #7dd3fc;
+  background: var(--brand-soft);
+  color: var(--brand-hover);
 }
 
+.metric-pill.state-streaming,
+.metric-pill.state-connecting,
+.metric-pill.state-open {
+  background: #fdf4e3;
+  color: #b4690e;
+}
+
+.metric-pill.state-reconnecting {
+  background: #fdf4e3;
+  color: #b4690e;
+}
+
+.metric-pill.state-completed,
+.metric-pill.state-closed {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.metric-pill.state-interrupted {
+  background: var(--brand-soft);
+  color: var(--brand-hover);
+}
+
+.metric-pill.state-error,
 .metric-pill.http-err-pill {
-  background: rgba(239, 68, 68, 0.22);
-  color: #fca5a5;
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 
 .metric-text {
-  color: #cbd5e1;
+  font-size: 11.5px;
+  color: var(--text-secondary);
 }
 
 .keepalive-text {
-  color: #86efac;
+  color: var(--success);
+  font-weight: 500;
 }
 
-.inspector-toolbar {
-  padding: 9px 12px 6px;
+.cursor-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-subtle);
+}
+
+.cursor-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.cursor-val {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-reason {
+  padding-top: 6px;
+  border-top: 1px dashed var(--border-subtle);
+  font-size: 11.5px;
+  color: var(--danger);
+  line-height: 1.45;
+}
+
+.monitor-toolbar {
+  padding: 8px 12px 4px;
 }
 
 .checkbox-label {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   font-size: 12px;
-  color: #cbd5e1;
+  color: var(--text-secondary);
   cursor: pointer;
 }
 
 .checkbox-label code {
   font-family: var(--font-mono);
-  color: #93c5fd;
+  font-size: 11px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  padding: 1px 4px;
+  border-radius: 4px;
 }
 
-.inspector-scroll {
+.monitor-scroll {
   flex: 1;
   overflow-y: auto;
   padding: 8px 12px 14px;
 }
 
-.empty-inspector {
-  margin-top: 48px;
-  padding: 0 18px;
+.empty-monitor {
+  padding: 40px 18px;
   text-align: center;
-  color: #94a3b8;
-  font-size: 13px;
+  color: var(--text-muted);
+  font-size: 12.5px;
   line-height: 1.6;
 }
 
-.empty-inspector code {
-  font-family: var(--font-mono);
-  color: #93c5fd;
+.empty-monitor p {
+  margin: 10px 0 0;
 }
 
 .event-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
 }
 
 .event-item {
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: #1e293b;
-  border: 1px solid #334155;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  padding: 7px 9px;
 }
 
-.event-item.evt-tool_start {
-  border-left: 3px solid #f59e0b;
-}
-
+.event-item.evt-tool_start,
 .event-item.evt-tool_end {
-  border-left: 3px solid #22c55e;
-}
-
-.event-item.evt-text_delta {
-  border-left: 3px solid #3b82f6;
-}
-
-.event-item.evt-content_block {
-  border-left: 3px solid #06b6d4;
+  border-left: 3px solid var(--warning);
 }
 
 .event-item.evt-done {
-  border-left: 3px solid #a855f7;
+  border-left: 3px solid var(--success);
+}
+
+.event-item.evt-error {
+  border-left: 3px solid var(--danger);
 }
 
 .event-item.evt-interrupted,
 .event-item.evt-interrupt {
-  border-left: 3px solid #f97316;
+  border-left: 3px solid var(--brand-primary);
 }
 
-.event-item.evt-message_meta,
-.event-item.evt-usage {
-  border-left: 3px solid #10b981;
+.event-item.ws-send {
+  border-left: 3px solid var(--brand-primary);
 }
 
-.event-item.evt-error {
-  border-left: 3px solid #ef4444;
+.event-item.ws-recv {
+  border-left: 3px solid var(--success);
+}
+
+.event-item.ws-state {
+  border-left: 3px solid var(--text-muted);
 }
 
 .event-item-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   margin-bottom: 5px;
 }
 
 .event-badges {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  min-width: 0;
 }
 
 .event-seq {
   font-family: var(--font-mono);
-  font-size: 11px;
-  color: #94a3b8;
+  font-size: 10.5px;
+  color: var(--text-muted);
 }
 
 .event-type-badge {
   font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 600;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: #0f172a;
-  color: #e2e8f0;
+  color: var(--text-primary);
+}
+
+.ws-dir-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 5px;
+}
+
+.dir-send {
+  background: var(--brand-soft);
+  color: var(--brand-hover);
+}
+
+.dir-recv {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.dir-state {
+  background: var(--bg-muted);
+  color: var(--text-secondary);
 }
 
 .merged-badge {
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 10px;
   padding: 1px 5px;
-  border-radius: 4px;
-  background: rgba(59, 130, 246, 0.2);
-  color: #93c5fd;
+  border-radius: 999px;
+  background: var(--brand-soft);
+  color: var(--brand-hover);
 }
 
 .event-time {
   font-family: var(--font-mono);
-  font-size: 11px;
-  color: #64748b;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  flex-shrink: 0;
 }
 
 .event-data {
   margin: 0;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: var(--code-bg);
+  color: #edece6;
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 11px;
   line-height: 1.45;
-  color: #cbd5e1;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-
-.langchain-json {
-  margin: 0;
-  padding: 12px;
-  border-radius: 10px;
-  background: #020617;
-  border: 1px solid #1e293b;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  line-height: 1.5;
-  color: #cbd5e1;
   white-space: pre-wrap;
   word-break: break-word;
 }

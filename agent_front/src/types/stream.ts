@@ -1,3 +1,7 @@
+export type ChatTransportChannel = 'sse' | 'ws'
+
+export type WsConnectionStatus = 'idle' | 'connecting' | 'open' | 'closed' | 'error'
+
 export type FastApiSseEventType =
   | 'text_delta'
   | 'content_block'
@@ -43,12 +47,36 @@ export interface RawSseLogItem {
   elapsedMs: number
 }
 
+export interface RawWsLogItem {
+  id: string
+  seq: number
+  threadId: string
+  direction: 'send' | 'recv' | 'state'
+  event: string
+  data: unknown
+  timestamp: number
+  elapsedMs: number
+}
+
+export interface WsMonitorSummary {
+  threadId: string
+  status: WsConnectionStatus
+  sentCount: number
+  receivedCount: number
+  startedAt: number | null
+  endedAt: number | null
+  closeCode?: number | null
+  closeReason?: string | null
+  errorMessage?: string | null
+}
+
 export interface StreamRunSummary {
   runId: string
   threadId: string
   question: string
   requestUrl: string
   authHeader: string | null
+  channel?: ChatTransportChannel
   mode: 'queued_chat' | 'approval_resume'
   isReconnect?: boolean
   queued?: boolean

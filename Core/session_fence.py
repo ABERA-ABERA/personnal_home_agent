@@ -14,6 +14,7 @@ from Core.redis import RedisStore
 
 
 logger = logging.getLogger(__name__)
+# 租约防止进程退出后锁永久残留；续期让较长的 Agent 请求继续持锁。
 _LEASE_SECONDS = 60
 _RENEW_SECONDS = 20
 _REDIS_TIMEOUT = 5
@@ -37,7 +38,9 @@ class SessionFence:
 
     @contextmanager
     def guard(self) -> Iterator[None]:
-        """保护一次数据库或 Agent 操作，作用域内不向客户端 yield。"""
+        """在持锁期间保护一次数据库或 Agent 操作，避免发现租约失效后继续执行。"""
+        # guard 只检查本地租约状态并提供取消作用域，不会重新获取 Redis 锁。
+        # 续期失败时尽力取消当前操作；已提交的写入和外部工具调用无法由此撤销。
         self._check()
         with CancelScope() as operation:
             self._operation = operation
@@ -57,6 +60,7 @@ class SessionFence:
                 await asyncio.sleep(_RENEW_SECONDS)
                 await asyncio.wait_for(self._lock.reacquire(), _REDIS_TIMEOUT)
         except (RedisError, TimeoutError):
+            # 如果锁已失效，其他请求可能开始处理同一会话，需要尽快停止当前操作。
             self._lost = True
             logger.warning("无法续期 Agent 会话锁：%s", self._lock.name)
             if self._operation is not None:
@@ -65,9 +69,10 @@ class SessionFence:
 
 @asynccontextmanager
 async def acquire_session_fence(redis: RedisStore, thread_id: str) -> AsyncIterator[SessionFence]:
-    """非阻塞抢锁，退出时只释放当前请求持有的 Redis token。"""
+    """按用户隔离后的 thread_id 串行执行会话，降低并发改写 checkpoint 和消息的风险。"""
     lock = redis.client.lock(session_fence_key(thread_id), timeout=_LEASE_SECONDS, thread_local=False)
     try:
+        # 非阻塞获取：会话被占用时立即告知调用方，而不是让请求无限等待。
         acquired = await asyncio.wait_for(lock.acquire(blocking=False), _REDIS_TIMEOUT)
     except (RedisError, TimeoutError) as error:
         raise SessionFenceUnavailableError("暂时无法获取会话执行锁，请重试。") from error
@@ -80,6 +85,7 @@ async def acquire_session_fence(redis: RedisStore, thread_id: str) -> AsyncItera
         yield fence
     finally:
         with CancelScope(shield=True):
+            # 停止续期并释放自己的 token，避免误删其他请求重新获得的锁。
             heartbeat.cancel()
             with suppress(asyncio.CancelledError):
                 await heartbeat

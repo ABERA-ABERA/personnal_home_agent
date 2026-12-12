@@ -32,12 +32,14 @@ _HEARTBEAT_MS = 15_000
 _IDLE_SECONDS = 600
 _TERMINAL = {"done", "interrupt", "error"}
 _STREAM_ID = re.compile(r"[0-9]{1,20}-[0-9]{1,20}")
+# Lua 将状态检查与写流合为一次 Redis 操作，阻止任务结束后的迟到事件。
 _APPEND_EVENT = """
 if redis.call('GET', KEYS[1]) ~= 'running' then return 0 end
 redis.call('XADD', KEYS[2], '*', 'event', ARGV[1])
 redis.call('EXPIRE', KEYS[2], ARGV[2])
 return 1
 """
+# 终止事件、状态和过期时间一起更新，重复结束时不再追加终止帧。
 _FINISH_TASK = """
 if redis.call('GET', KEYS[1]) == 'finished' then return 0 end
 redis.call('XADD', KEYS[2], '*', 'event', ARGV[1])
@@ -60,6 +62,7 @@ class AgentChatQueue:
         self._stream_reader = stream_reader if stream_reader is not None else redis.client
 
     async def submit(self, user_id: UUID, session_id: str, question: str) -> UUID:
+        """规范化输入，复用重复任务，或在会话锁内创建并投递新任务。"""
         question = question.strip()
         if not question or "\x00" in question:
             raise AgentRequestError("invalid_question", "问题不能为空或包含空字符。")
@@ -68,6 +71,7 @@ class AgentChatQueue:
         except (TypeError, ValueError) as error:
             raise AgentRequestError("invalid_session", str(error)) from error
         identity = json.dumps([str(user_id), session_id, question], ensure_ascii=False)
+        # 同一用户、会话和问题共用去重键，不把问题原文放进 Redis key。
         fingerprint = hashlib.sha256(identity.encode()).hexdigest()
         dedupe_key = self._dedupe_key(fingerprint)
         try:
@@ -77,8 +81,10 @@ class AgentChatQueue:
             try:
                 # 提交一旦开始，即使客户端断开也完成落库与发布。
                 with CancelScope(shield=True):
+                    # 串行化同会话的查重、状态检查和消息落库，避免并发请求重复创建任务。
                     async with acquire_session_fence(self._redis, thread_id) as fence:
                         with fence.guard():
+                            # 等待锁期间可能已由其他请求创建任务，再检查一次。
                             prior = await self._existing_task(dedupe_key, user_id, thread_id)
                             if prior is not None:
                                 return prior
@@ -111,6 +117,7 @@ class AgentChatQueue:
         except (TypeError, ValueError) as error:
             raise AgentRequestError("invalid_cursor", "会话 ID 或 SSE 恢复游标无效。") from error
         try:
+            # task ID 包含在游标里；必须与登录用户对应的会话匹配。
             owner = await self._redis.get(self._owner_key(task_id))
             state = await self._redis.get(self._state_key(task_id))
             if owner != thread_id or state is None:
@@ -130,6 +137,7 @@ class AgentChatQueue:
         client = self._redis.client
         active_key = self._active_key(thread_id)
         if await self._redis.get(active_key):
+            # 任务已入队但消费者还没取得锁时，也拒绝同会话的其他问题。
             raise AgentRequestError("busy", "This conversation already has a queued request.")
         task_id = uuid4()
         async with client.pipeline() as pipe:
@@ -140,6 +148,7 @@ class AgentChatQueue:
             await pipe.execute()
 
         try:
+            # 用户消息先提交，消息 ID 随任务一并传给消费者。
             message_id = await self._agent.prepare_queued_question(user_id, thread_id, question)
             task = AgentChatTask(
                 task_id=task_id, user_id=user_id, session_id=session_id, thread_id=thread_id,
@@ -166,10 +175,12 @@ class AgentChatQueue:
 
     async def consume(self, task: AgentChatTask) -> None:
         """在 RabbitMQ 监听器中运行 Agent，写完终止事件后才确认消息。"""
+        # 用户与会话必须能重新组合出任务中的隔离 thread ID。
         if build_thread_id(task.user_id, task.session_id) != task.thread_id:
             return
         while await self._redis.get(self._state_key(task.task_id)) in {"queued", "running"}:
             try:
+                # 消费端重新获取会话锁，避免并发运行同一 checkpoint 或同时写入最终回复。
                 async with acquire_session_fence(self._redis, task.thread_id) as fence:
                     await self._consume_locked(task, fence)
                 return
@@ -189,6 +200,7 @@ class AgentChatQueue:
         await self._finish(task.task_id, task.thread_id, task.fingerprint, terminal)
 
     async def _run_agent(self, task: AgentChatTask, fence: SessionFence) -> AgentEvent:
+        """普通事件实时写入 Stream；终止事件交给调用方统一写入。"""
         try:
             async with asyncio.timeout(_IDLE_SECONDS):
                 async with aclosing(self._agent.run_queued_question(task, fence)) as events:
@@ -238,6 +250,7 @@ class AgentChatQueue:
                 for _, entries in batches:
                     for cursor, fields in entries:
                         event = json.loads(fields["event"])
+                        # SSE ID 同时携带任务 ID 和 Redis 时间序号，供断线续读。
                         event["id"] = f"{task_id}:{cursor}"
                         yield event
                         if event["type"] in _TERMINAL:

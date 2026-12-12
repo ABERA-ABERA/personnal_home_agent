@@ -51,7 +51,7 @@ const interruptMessage = computed(() => {
     const firstDesc = actionRequests.value[0]?.description
     if (firstDesc) return firstDesc
     const names = actionRequests.value.map((r) => r.name).join(', ')
-    return `模型请求调用敏感工具（${names}），等待人工审批后继续。`
+    return `助手请求执行敏感操作（${names}），是否允许继续？`
   }
   const val = props.interrupt?.value
   if (typeof val === 'string') return val
@@ -59,7 +59,7 @@ const interruptMessage = computed(() => {
     const msg = (val as { message?: unknown }).message
     if (typeof msg === 'string' && msg.trim()) return msg
   }
-  return 'Agent 触发了人机交互中断，请确认是否批准继续执行。'
+  return '助手正在等待你的确认以继续执行下一步操作。'
 })
 
 function formatArgs(args: unknown): string {
@@ -79,14 +79,10 @@ function formatArgs(args: unknown): string {
           <ShieldAlert :size="16" />
         </span>
         <div>
-          <div class="hitl-title">Human-in-the-Loop · 等待人工审批</div>
-          <div class="hitl-subtitle">
-            <span>Interrupt ID:</span>
-            <code>{{ interrupt.id ?? 'pending' }}</code>
-          </div>
+          <div class="hitl-title">操作确认</div>
+          <div class="hitl-subtitle">需要你的授权才能继续执行</div>
         </div>
       </div>
-      <span class="hitl-badge">interrupt</span>
     </div>
 
     <div class="hitl-message">{{ interruptMessage }}</div>
@@ -113,7 +109,7 @@ function formatArgs(args: unknown): string {
         @click="emit('respond', 'approve')"
       >
         <Check :size="15" />
-        <span>批准执行 (approve)</span>
+        <span>允许执行</span>
       </button>
 
       <button
@@ -123,7 +119,7 @@ function formatArgs(args: unknown): string {
         @click="emit('respond', 'reject')"
       >
         <X :size="15" />
-        <span>拒绝执行 (reject)</span>
+        <span>拒绝</span>
       </button>
     </div>
   </div>
@@ -132,14 +128,14 @@ function formatArgs(args: unknown): string {
 <style scoped>
 .hitl-card {
   margin-top: 8px;
-  padding: 14px 16px;
-  border-radius: 12px;
-  border: 1px solid #fcd34d;
-  background: linear-gradient(to bottom right, #fffbeb, #fef3c7);
+  padding: 16px 18px;
+  border-radius: 16px;
+  border: 1px solid var(--brand-border);
+  background: var(--bg-surface);
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  box-shadow: 0 2px 8px rgba(217, 119, 6, 0.08);
+  gap: 12px;
+  box-shadow: 0 4px 16px rgba(20, 20, 19, 0.05);
 }
 
 .hitl-header {
@@ -156,11 +152,11 @@ function formatArgs(args: unknown): string {
 }
 
 .hitl-icon {
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  background: #fde68a;
-  color: #b45309;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--brand-soft);
+  color: var(--brand-primary);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -168,38 +164,20 @@ function formatArgs(args: unknown): string {
 }
 
 .hitl-title {
-  font-size: 13.5px;
-  font-weight: 700;
-  color: #92400e;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
 }
 
 .hitl-subtitle {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  color: #b45309;
-}
-
-.hitl-subtitle code {
-  font-family: var(--font-mono);
-}
-
-.hitl-badge {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  font-weight: 600;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: #fde68a;
-  color: #92400e;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .hitl-message {
-  font-size: 13.5px;
-  line-height: 1.55;
-  color: #78350f;
-  font-weight: 500;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--text-primary);
 }
 
 .hitl-requests {
@@ -209,10 +187,10 @@ function formatArgs(args: unknown): string {
 }
 
 .hitl-req-item {
-  border-radius: 8px;
-  border: 1px solid #fde68a;
-  background: rgba(255, 255, 255, 0.78);
-  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+  padding: 9px 11px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -222,21 +200,21 @@ function formatArgs(args: unknown): string {
   display: flex;
   align-items: center;
   gap: 6px;
-  color: #92400e;
+  color: var(--text-secondary);
 }
 
 .hitl-req-name {
   font-family: var(--font-mono);
   font-size: 12.5px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .hitl-payload {
   margin: 0;
-  padding: 8px 10px;
-  border-radius: 6px;
-  background: #0f172a;
-  color: #e2e8f0;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--code-bg);
+  color: #edece6;
   font-family: var(--font-mono);
   font-size: 11.5px;
   overflow-x: auto;
@@ -252,11 +230,11 @@ function formatArgs(args: unknown): string {
 .hitl-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 7px 14px;
-  border-radius: 8px;
+  gap: 6px;
+  padding: 8px 16px;
+  border-radius: 10px;
   border: 1px solid transparent;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
   transition: all 0.15s ease;
@@ -268,21 +246,22 @@ function formatArgs(args: unknown): string {
 }
 
 .approve-btn {
-  background: #16a34a;
+  background: var(--brand-primary);
   color: #ffffff;
 }
 
 .approve-btn:hover:not(:disabled) {
-  background: #15803d;
+  background: var(--brand-hover);
 }
 
 .reject-btn {
-  background: #ffffff;
-  color: #dc2626;
-  border-color: #fca5a5;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  border-color: var(--border-strong);
 }
 
 .reject-btn:hover:not(:disabled) {
-  background: #fef2f2;
+  background: var(--bg-muted);
+  color: var(--text-primary);
 }
 </style>

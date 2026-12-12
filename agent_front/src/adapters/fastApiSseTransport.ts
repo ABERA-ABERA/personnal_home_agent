@@ -10,7 +10,14 @@ import type {
   Message,
   SubscribeParams,
 } from '@langchain/protocol'
-import type { FastApiSseEventType, RawSseLogItem, StreamRunSummary } from '../types/stream'
+import type {
+  ChatTransportChannel,
+  FastApiSseEventType,
+  RawSseLogItem,
+  RawWsLogItem,
+  StreamRunSummary,
+  WsMonitorSummary,
+} from '../types/stream'
 import type {
   ConversationMessageMeta,
   IncomingMessageMetaPatch,
@@ -32,6 +39,7 @@ import {
 
 export interface FastApiSseTransportCallbacks {
   getEndpointUrl: () => string
+  getChannel?: () => ChatTransportChannel
   getUserId?: () => string | null
   getAuthToken?: () => string | null
   reconnectBaseDelayMs?: number
@@ -39,6 +47,8 @@ export interface FastApiSseTransportCallbacks {
   onUnauthorized?: (detail?: string) => void
   onRawEvent?: (item: RawSseLogItem) => void
   onRunUpdate?: (summary: StreamRunSummary) => void
+  onWsEvent?: (item: RawWsLogItem) => void
+  onWsUpdate?: (summary: WsMonitorSummary) => void
   onMessageMeta?: (messageId: string, meta: ConversationMessageMeta) => void
 }
 
@@ -145,7 +155,9 @@ export class FastApiSseTransport implements AgentServerAdapter {
   private subscribers = new Set<StreamSubscriberQueue>()
   private seqCounter = 0
   private rawSeqCounter = 0
+  private wsSeqCounter = 0
   private abortController: AbortController | null = null
+  private activeWebSocket: WebSocket | null = null
   private historyByThread = new Map<string, StoredMessage[]>()
   private pendingInterruptByThread = new Map<string, { id: string; value: unknown }>()
   private sessionSeqByThread = new Map<string, number>()
@@ -326,6 +338,14 @@ export class FastApiSseTransport implements AgentServerAdapter {
       this.abortController.abort()
       this.abortController = null
     }
+    if (this.activeWebSocket) {
+      try {
+        this.activeWebSocket.close(1000, 'client_abort')
+      } catch {
+        // ignore close errors
+      }
+      this.activeWebSocket = null
+    }
   }
 
   async open(): Promise<void> {
@@ -450,12 +470,17 @@ export class FastApiSseTransport implements AgentServerAdapter {
       }
     }
 
+    const channel: ChatTransportChannel =
+      !isResume && this.callbacks.getChannel?.() === 'ws' ? 'ws' : 'sse'
     const initialLastEventId = isResume ? (resumeSpec?.lastEventId ?? null) : null
     const { basePath, existingQuery } = this.buildStreamBasePath(targetThreadId)
     const queryPrefix = existingQuery ? `${existingQuery}&` : ''
-    const requestUrl = initialLastEventId
-      ? `${basePath}${existingQuery ? `?${existingQuery}` : ''}`
-      : `${basePath}?${queryPrefix}question=${encodeURIComponent(question)}`
+    const requestUrl =
+      channel === 'ws'
+        ? '/ws/chat'
+        : initialLastEventId
+          ? `${basePath}${existingQuery ? `?${existingQuery}` : ''}`
+          : `${basePath}?${queryPrefix}question=${encodeURIComponent(question)}`
 
     const controller = new AbortController()
     this.abortController = controller
@@ -469,6 +494,7 @@ export class FastApiSseTransport implements AgentServerAdapter {
       question,
       requestUrl,
       authHeader,
+      channel,
       mode: 'queued_chat',
       isReconnect: Boolean(initialLastEventId),
       queued: false,
@@ -487,7 +513,9 @@ export class FastApiSseTransport implements AgentServerAdapter {
       httpStatus: null,
       errorMessage: null,
     }
-    this.callbacks.onRunUpdate?.({ ...summary })
+    if (channel === 'sse') {
+      this.callbacks.onRunUpdate?.({ ...summary })
+    }
 
     // Emit LangChain protocol lifecycle start events
     this.emitProtocolEvent({
@@ -495,7 +523,7 @@ export class FastApiSseTransport implements AgentServerAdapter {
       params: {
         namespace: [],
         timestamp: Date.now(),
-        data: { event: 'started', graph_name: 'chat_sse' },
+        data: { event: 'started', graph_name: channel === 'ws' ? 'chat_ws' : 'chat_sse' },
       },
     }, targetThreadId)
     this.emitProtocolEvent({
@@ -503,22 +531,34 @@ export class FastApiSseTransport implements AgentServerAdapter {
       params: {
         namespace: [],
         timestamp: Date.now(),
-        data: { event: 'running', graph_name: 'chat_sse' },
+        data: { event: 'running', graph_name: channel === 'ws' ? 'chat_ws' : 'chat_sse' },
       },
     }, targetThreadId)
 
-    // Fire and stream SSE in background so run.start resolves immediately with run_id
-    void this.consumeSseStream(
-      requestUrl,
-      runId,
-      targetThreadId,
-      startedAt,
-      summary,
-      controller.signal,
-      authHeader,
-      undefined,
-      { submittedHumanIds, initialLastEventId, basePath, existingQuery },
-    )
+    if (channel === 'ws') {
+      void this.consumeWebSocketStream(
+        runId,
+        targetThreadId,
+        question,
+        startedAt,
+        summary,
+        controller.signal,
+        submittedHumanIds,
+      )
+    } else {
+      // Fire and stream SSE in background so run.start resolves immediately with run_id
+      void this.consumeSseStream(
+        requestUrl,
+        runId,
+        targetThreadId,
+        startedAt,
+        summary,
+        controller.signal,
+        authHeader,
+        undefined,
+        { submittedHumanIds, initialLastEventId, basePath, existingQuery },
+      )
+    }
 
     return {
       type: 'success',
@@ -550,6 +590,7 @@ export class FastApiSseTransport implements AgentServerAdapter {
       question: `resume: ${decisions}`,
       requestUrl,
       authHeader,
+      channel: 'sse',
       mode: 'approval_resume',
       isReconnect: false,
       queued: false,
@@ -599,31 +640,20 @@ export class FastApiSseTransport implements AgentServerAdapter {
     }
   }
 
-  private async consumeSseStream(
-    requestUrl: string,
+  private createTurnProcessor(
     runId: string,
     targetThreadId: string,
-    startedAt: number,
     summary: StreamRunSummary,
-    signal: AbortSignal,
-    authHeader: string | null,
-    approval?: { interrupt_id: string; decision: 'approve' | 'reject' },
-    streamOptions?: {
-      submittedHumanIds?: string[]
-      initialLastEventId?: string | null
-      basePath?: string
-      existingQuery?: string
-    },
-  ): Promise<void> {
+    submittedHumanIds?: string[],
+  ) {
     const threadHistory = this.getThreadHistory(targetThreadId)
     let activeTurn: ActiveAiTurn | null = null
     let receivedDone = false
     let interruptPayload: { id: string; value: unknown } | null = null
 
     const rollbackSubmittedMessages = () => {
-      const submittedIds = streamOptions?.submittedHumanIds
-      if (!submittedIds || submittedIds.length === 0) return
-      const rollbackSet = new Set(submittedIds)
+      if (!submittedHumanIds || submittedHumanIds.length === 0) return
+      const rollbackSet = new Set(submittedHumanIds)
       for (let i = threadHistory.length - 1; i >= 0; i -= 1) {
         if (rollbackSet.has(threadHistory[i].id)) {
           threadHistory.splice(i, 1)
@@ -773,6 +803,569 @@ export class FastApiSseTransport implements AgentServerAdapter {
       activeTurn = null
     }
 
+    const handleEvent = (knownType: FastApiSseEventType, parsedData: unknown) => {
+      if (knownType === 'text_delta') {
+        const delta =
+          typeof parsedData === 'object' &&
+          parsedData !== null &&
+          'delta' in parsedData &&
+          typeof (parsedData as { delta?: unknown }).delta === 'string'
+            ? (parsedData as { delta: string }).delta
+            : ''
+        if (delta) {
+          summary.textChunkCount += 1
+          const turn = ensureAiTurn()
+          if (!turn.textOpen) {
+            turn.blockIndex += 1
+            turn.textOpen = true
+            turn.textBuffer = ''
+            this.emitProtocolEvent({
+              method: 'messages',
+              params: {
+                namespace: [],
+                timestamp: Date.now(),
+                node: 'agent',
+                data: {
+                  event: 'content-block-start',
+                  index: turn.blockIndex,
+                  content: { type: 'text', text: '' },
+                },
+              },
+            }, targetThreadId)
+          }
+          turn.textBuffer += delta
+          this.emitProtocolEvent({
+            method: 'messages',
+            params: {
+              namespace: [],
+              timestamp: Date.now(),
+              node: 'agent',
+              data: {
+                event: 'content-block-delta',
+                index: turn.blockIndex,
+                delta: { type: 'text-delta', text: delta },
+              },
+            },
+          }, targetThreadId)
+        }
+      } else if (knownType === 'content_block') {
+        const imageBlock = normalizeImageContentBlock(parsedData)
+        if (imageBlock) {
+          summary.imageCount += 1
+          const turn = ensureAiTurn()
+          closeTextBlockIfOpen(turn)
+          turn.blockIndex += 1
+          turn.blocks.push(imageBlock)
+
+          this.emitProtocolEvent({
+            method: 'messages',
+            params: {
+              namespace: [],
+              timestamp: Date.now(),
+              node: 'agent',
+              data: {
+                event: 'content-block-start',
+                index: turn.blockIndex,
+                content: imageBlock,
+              },
+            },
+          }, targetThreadId)
+          this.emitProtocolEvent({
+            method: 'messages',
+            params: {
+              namespace: [],
+              timestamp: Date.now(),
+              node: 'agent',
+              data: {
+                event: 'content-block-finish',
+                index: turn.blockIndex,
+                content: imageBlock,
+              },
+            },
+          }, targetThreadId)
+        }
+      } else if (knownType === 'tool_start') {
+        const payload = (parsedData ?? {}) as { id?: string; name?: string }
+        const toolCallId = payload.id || `tool-${crypto.randomUUID().slice(0, 8)}`
+        const toolName = payload.name || 'unknown_tool'
+        summary.toolCallCount += 1
+
+        const turn = ensureAiTurn()
+        closeTextBlockIfOpen(turn)
+        turn.blockIndex += 1
+        const toolBlock: ContentBlock = {
+          type: 'tool_call',
+          id: toolCallId,
+          name: toolName,
+          args: {},
+        }
+        turn.blocks.push(toolBlock)
+        turn.toolCalls.push({
+          id: toolCallId,
+          name: toolName,
+          args: {},
+          type: 'tool_call',
+        })
+
+        this.emitProtocolEvent({
+          method: 'messages',
+          params: {
+            namespace: [],
+            timestamp: Date.now(),
+            node: 'agent',
+            data: {
+              event: 'content-block-start',
+              index: turn.blockIndex,
+              content: toolBlock,
+            },
+          },
+        }, targetThreadId)
+        this.emitProtocolEvent({
+          method: 'messages',
+          params: {
+            namespace: [],
+            timestamp: Date.now(),
+            node: 'agent',
+            data: {
+              event: 'content-block-finish',
+              index: turn.blockIndex,
+              content: toolBlock,
+            },
+          },
+        }, targetThreadId)
+        this.emitProtocolEvent({
+          method: 'tools',
+          params: {
+            namespace: [],
+            timestamp: Date.now(),
+            node: 'tools',
+            data: {
+              event: 'tool-started',
+              tool_call_id: toolCallId,
+              tool_name: toolName,
+              input: { question: summary.question },
+            },
+          },
+        }, targetThreadId)
+      } else if (knownType === 'tool_end') {
+        const payload = (parsedData ?? {}) as {
+          id?: string
+          name?: string
+          duration_ms?: number
+          status?: 'completed' | 'error'
+        }
+        const toolCallId = payload.id || ''
+        const toolName = payload.name || 'unknown_tool'
+        const durationMs = payload.duration_ms ?? 0
+        const failed = payload.status === 'error'
+
+        this.emitProtocolEvent({
+          method: 'tools',
+          params: {
+            namespace: [],
+            timestamp: Date.now(),
+            node: 'tools',
+            data: failed
+              ? {
+                  event: 'tool-error',
+                  tool_call_id: toolCallId,
+                  message: '工具执行失败',
+                }
+              : {
+                  event: 'tool-finished',
+                  tool_call_id: toolCallId,
+                  output: {
+                    tool: toolName,
+                    duration_ms: durationMs,
+                    status: 'completed',
+                  },
+                },
+          },
+        }, targetThreadId)
+
+        finishAiTurn()
+        threadHistory.push({
+          id: `tool-msg-${toolCallId || crypto.randomUUID().slice(0, 8)}`,
+          type: 'tool',
+          name: toolName,
+          tool_call_id: toolCallId,
+          status: failed ? 'error' : 'success',
+          content: JSON.stringify({ duration_ms: durationMs, status: failed ? 'error' : 'completed' }),
+        })
+      } else if (knownType === 'message_meta' || knownType === 'usage') {
+        if (parsedData && typeof parsedData === 'object') {
+          const rawObj = parsedData as Record<string, unknown>
+          const patch: IncomingMessageMetaPatch =
+            knownType === 'usage' && !('usage' in rawObj)
+              ? { usage: rawObj as MessageUsage }
+              : (rawObj as IncomingMessageMetaPatch)
+          applyMetaPatch(patch)
+        }
+      } else if (knownType === 'interrupted' || knownType === 'interrupt') {
+        finishAiTurn()
+        const item = (parsedData as { items?: Array<{ id?: unknown; value?: unknown }> } | null)?.items?.[0]
+        if (typeof item?.id !== 'string') throw new NonRetryableSseError('审批事件缺少有效 ID')
+        const interruptId = item.id
+        interruptPayload = {
+          id: interruptId,
+          value: item.value,
+        }
+        this.pendingInterruptByThread.set(targetThreadId, interruptPayload)
+        this.emitProtocolEvent({
+          method: 'input.requested',
+          params: {
+            namespace: [],
+            timestamp: Date.now(),
+            data: {
+              interrupt_id: interruptId,
+              payload: item.value,
+            },
+          },
+        }, targetThreadId)
+      } else if (knownType === 'done') {
+        receivedDone = true
+        if (parsedData && typeof parsedData === 'object') {
+          applyMetaPatch(parsedData as IncomingMessageMetaPatch)
+        }
+        finishAiTurn()
+      }
+    }
+
+    const finalizeSuccess = (graphName: string, clearInterrupt: boolean, notifySummary: boolean) => {
+      this.emitProtocolEvent({
+        method: 'values',
+        params: {
+          namespace: [],
+          timestamp: Date.now(),
+          data: {
+            messages: threadHistory.map((m) => ({ ...m })),
+          },
+        },
+      }, targetThreadId)
+
+      if (interruptPayload) {
+        this.emitProtocolEvent({
+          method: 'lifecycle',
+          params: {
+            namespace: [],
+            timestamp: Date.now(),
+            data: { event: 'interrupted', graph_name: graphName },
+          },
+        }, targetThreadId)
+        summary.status = 'interrupted'
+        summary.endedAt = Date.now()
+        if (notifySummary) this.callbacks.onRunUpdate?.({ ...summary })
+        return
+      }
+
+      this.emitProtocolEvent({
+        method: 'lifecycle',
+        params: {
+          namespace: [],
+          timestamp: Date.now(),
+          data: { event: 'completed', graph_name: graphName },
+        },
+      }, targetThreadId)
+
+      summary.status = 'completed'
+      if (clearInterrupt) this.pendingInterruptByThread.delete(targetThreadId)
+      summary.endedAt = Date.now()
+      if (notifySummary) this.callbacks.onRunUpdate?.({ ...summary })
+    }
+
+    const finalizeAbort = (graphName: string, notifySummary: boolean) => {
+      finishAiTurn()
+      this.emitProtocolEvent({
+        method: 'values',
+        params: {
+          namespace: [],
+          timestamp: Date.now(),
+          data: {
+            messages: threadHistory.map((m) => ({ ...m })),
+          },
+        },
+      }, targetThreadId)
+      this.emitProtocolEvent({
+        method: 'lifecycle',
+        params: {
+          namespace: [],
+          timestamp: Date.now(),
+          data: { event: 'completed', graph_name: graphName },
+        },
+      }, targetThreadId)
+      summary.status = 'aborted'
+      summary.endedAt = Date.now()
+      if (notifySummary) this.callbacks.onRunUpdate?.({ ...summary })
+    }
+
+    const emitFailed = (graphName: string, errorMessage: string) => {
+      finishAiTurn()
+      this.emitProtocolEvent({
+        method: 'lifecycle',
+        params: {
+          namespace: [],
+          timestamp: Date.now(),
+          data: {
+            event: 'failed',
+            graph_name: graphName,
+            error: errorMessage,
+          },
+        },
+      }, targetThreadId)
+    }
+
+    return {
+      rollbackSubmittedMessages,
+      finishAiTurn,
+      handleEvent,
+      finalizeSuccess,
+      finalizeAbort,
+      emitFailed,
+      isReceivedDone: () => receivedDone,
+      hasInterrupt: () => Boolean(interruptPayload),
+    }
+  }
+
+  private async consumeWebSocketStream(
+    runId: string,
+    targetThreadId: string,
+    question: string,
+    startedAt: number,
+    summary: StreamRunSummary,
+    signal: AbortSignal,
+    submittedHumanIds: string[],
+  ): Promise<void> {
+    const turn = this.createTurnProcessor(runId, targetThreadId, summary, submittedHumanIds)
+    const wsProtocol =
+      typeof window !== 'undefined' && window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+    const wsHost = typeof window !== 'undefined' && window.location.host ? window.location.host : '127.0.0.1:8000'
+    const wsUrl = `${wsProtocol}//${wsHost}/ws/chat`
+
+    const wsSummary: WsMonitorSummary = {
+      threadId: targetThreadId,
+      status: 'connecting',
+      sentCount: 0,
+      receivedCount: 0,
+      startedAt,
+      endedAt: null,
+      closeCode: null,
+      closeReason: null,
+      errorMessage: null,
+    }
+    const pushWsLog = (direction: RawWsLogItem['direction'], event: string, data: unknown) => {
+      this.callbacks.onWsEvent?.({
+        id: `ws-${++this.wsSeqCounter}`,
+        seq: this.wsSeqCounter,
+        threadId: targetThreadId,
+        direction,
+        event,
+        data,
+        timestamp: Date.now(),
+        elapsedMs: Date.now() - startedAt,
+      })
+    }
+    const emitWsSummary = () => {
+      this.callbacks.onWsUpdate?.({ ...wsSummary })
+    }
+
+    emitWsSummary()
+    pushWsLog('state', 'connecting', { url: wsUrl })
+
+    let ws: WebSocket
+    try {
+      ws = new WebSocket(wsUrl)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : '无法建立 WebSocket 连接'
+      turn.rollbackSubmittedMessages()
+      wsSummary.status = 'error'
+      wsSummary.errorMessage = message
+      wsSummary.endedAt = Date.now()
+      emitWsSummary()
+      pushWsLog('state', 'error', { message })
+      turn.emitFailed('chat_ws', message)
+      if (this.abortController?.signal === signal) {
+        this.abortController = null
+      }
+      return
+    }
+
+    this.activeWebSocket = ws
+    let receivedAnyServerFrame = false
+    let settled = false
+
+    const onAbort = () => {
+      try {
+        ws.close(1000, 'client_abort')
+      } catch {
+        // ignore close errors
+      }
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+
+    await new Promise<void>((resolve) => {
+      const finishResolve = () => {
+        signal.removeEventListener('abort', onAbort)
+        if (this.activeWebSocket === ws) {
+          this.activeWebSocket = null
+        }
+        if (this.abortController?.signal === signal) {
+          this.abortController = null
+        }
+        resolve()
+      }
+
+      ws.onopen = () => {
+        wsSummary.status = 'open'
+        emitWsSummary()
+        pushWsLog('state', 'open', { session_id: targetThreadId })
+
+        const outgoing = { session_id: targetThreadId, question }
+        ws.send(JSON.stringify(outgoing))
+        wsSummary.sentCount += 1
+        emitWsSummary()
+        pushWsLog('send', 'chat_request', outgoing)
+      }
+
+      ws.onmessage = (ev) => {
+        let parsed: { type?: unknown; data?: unknown } | null = null
+        try {
+          parsed = JSON.parse(String(ev.data)) as { type?: unknown; data?: unknown }
+        } catch {
+          pushWsLog('recv', 'raw', String(ev.data))
+          return
+        }
+        const rawType = typeof parsed?.type === 'string' ? parsed.type : 'unknown'
+        const knownType = toKnownSseEventType(rawType)
+        const payload = parsed?.data ?? {}
+
+        receivedAnyServerFrame = true
+        wsSummary.receivedCount += 1
+        emitWsSummary()
+        pushWsLog('recv', rawType, payload)
+
+        if (knownType === 'error') {
+          const msg = (payload as { message?: unknown } | null)?.message
+          const errText = typeof msg === 'string' && msg.trim() ? msg : 'WebSocket 请求失败'
+          settled = true
+          if (wsSummary.receivedCount <= 1) {
+            turn.rollbackSubmittedMessages()
+          }
+          wsSummary.status = 'error'
+          wsSummary.errorMessage = errText
+          wsSummary.endedAt = Date.now()
+          emitWsSummary()
+          turn.emitFailed('chat_ws', errText)
+          try {
+            ws.close(1000, 'error_received')
+          } catch {
+            // ignore
+          }
+          finishResolve()
+          return
+        }
+
+        try {
+          turn.handleEvent(knownType, payload)
+        } catch (err) {
+          const errText = err instanceof Error ? err.message : String(err)
+          settled = true
+          wsSummary.status = 'error'
+          wsSummary.errorMessage = errText
+          wsSummary.endedAt = Date.now()
+          emitWsSummary()
+          pushWsLog('state', 'error', { message: errText })
+          turn.emitFailed('chat_ws', errText)
+          try {
+            ws.close(1000, 'client_error')
+          } catch {
+            // ignore
+          }
+          finishResolve()
+          return
+        }
+
+        if (turn.isReceivedDone() || turn.hasInterrupt()) {
+          settled = true
+          turn.finalizeSuccess('chat_ws', false, false)
+          wsSummary.status = 'closed'
+          wsSummary.endedAt = Date.now()
+          emitWsSummary()
+          try {
+            ws.close(1000, 'completed')
+          } catch {
+            // ignore
+          }
+          finishResolve()
+        }
+      }
+
+      ws.onerror = () => {
+        pushWsLog('state', 'error', { message: 'WebSocket 传输发生异常' })
+      }
+
+      ws.onclose = (closeEv) => {
+        wsSummary.closeCode = closeEv.code
+        wsSummary.closeReason = closeEv.reason || null
+        wsSummary.endedAt = Date.now()
+        pushWsLog('state', 'close', {
+          code: closeEv.code,
+          reason: closeEv.reason,
+          wasClean: closeEv.wasClean,
+        })
+
+        if (settled) {
+          emitWsSummary()
+          finishResolve()
+          return
+        }
+
+        if (signal.aborted) {
+          wsSummary.status = 'closed'
+          emitWsSummary()
+          turn.finalizeAbort('chat_ws', false)
+          finishResolve()
+          return
+        }
+
+        if (!receivedAnyServerFrame) {
+          turn.rollbackSubmittedMessages()
+        }
+        const errText =
+          closeEv.code === 4401
+            ? '浏览器 WebSocket 握手无法携带 Authorization 请求头（后端返回 4401），已记录在监控面板，请切换至 SSE 通道使用'
+            : closeEv.reason || `WebSocket 连接已关闭 (code=${closeEv.code})`
+        wsSummary.status = 'error'
+        wsSummary.errorMessage = errText
+        emitWsSummary()
+        turn.emitFailed('chat_ws', errText)
+        finishResolve()
+      }
+    })
+  }
+
+  private async consumeSseStream(
+    requestUrl: string,
+    runId: string,
+    targetThreadId: string,
+    startedAt: number,
+    summary: StreamRunSummary,
+    signal: AbortSignal,
+    authHeader: string | null,
+    approval?: { interrupt_id: string; decision: 'approve' | 'reject' },
+    streamOptions?: {
+      submittedHumanIds?: string[]
+      initialLastEventId?: string | null
+      basePath?: string
+      existingQuery?: string
+    },
+  ): Promise<void> {
+    const turn = this.createTurnProcessor(
+      runId,
+      targetThreadId,
+      summary,
+      streamOptions?.submittedHumanIds,
+    )
+
     let currentLastEventId: string | null = streamOptions?.initialLastEventId ?? null
     let consecutiveRetries = 0
     const maxRetries = this.callbacks.maxReconnectAttempts ?? 5
@@ -783,7 +1376,7 @@ export class FastApiSseTransport implements AgentServerAdapter {
       : requestUrl
 
     try {
-      while (!receivedDone && !interruptPayload && !finishedByCursor) {
+      while (!turn.isReceivedDone() && !turn.hasInterrupt() && !finishedByCursor) {
         const usingCursor = !approval && Boolean(currentLastEventId)
         const attemptUrl = usingCursor ? cursorUrl : requestUrl
         if (attemptUrl !== summary.requestUrl) {
@@ -816,7 +1409,7 @@ export class FastApiSseTransport implements AgentServerAdapter {
           if (response.status === 401) {
             summary.httpStatus = 401
             if (!summary.queued && !usingCursor) {
-              rollbackSubmittedMessages()
+              turn.rollbackSubmittedMessages()
             }
             const detail = await readFastApiDetail(response, '登录已过期或 Token 无效')
             this.callbacks.onUnauthorized?.(detail)
@@ -835,7 +1428,7 @@ export class FastApiSseTransport implements AgentServerAdapter {
           if (!response.ok) {
             summary.httpStatus = response.status
             if (!summary.queued && !usingCursor) {
-              rollbackSubmittedMessages()
+              turn.rollbackSubmittedMessages()
             }
             const detail = await readFastApiDetail(response, `HTTP ${response.status} ${response.statusText}`)
             if (response.status >= 500 && usingCursor) {
@@ -923,18 +1516,7 @@ export class FastApiSseTransport implements AgentServerAdapter {
               throw new NonRetryableSseError(typeof message === 'string' ? message : 'SSE 请求失败')
             }
 
-            const knownType: FastApiSseEventType =
-              eventName === 'text_delta' ||
-              eventName === 'content_block' ||
-              eventName === 'tool_start' ||
-              eventName === 'tool_end' ||
-              eventName === 'message_meta' ||
-              eventName === 'usage' ||
-              eventName === 'interrupted' ||
-              eventName === 'interrupt' ||
-              eventName === 'done'
-                ? eventName
-                : 'unknown'
+            const knownType = toKnownSseEventType(eventName)
 
             summary.eventCount += 1
             this.callbacks.onRawEvent?.({
@@ -950,237 +1532,12 @@ export class FastApiSseTransport implements AgentServerAdapter {
               elapsedMs: Date.now() - startedAt,
             })
 
-        if (knownType === 'text_delta') {
-          const delta =
-            typeof parsedData === 'object' &&
-            parsedData !== null &&
-            'delta' in parsedData &&
-            typeof (parsedData as { delta?: unknown }).delta === 'string'
-              ? (parsedData as { delta: string }).delta
-              : ''
-          if (delta) {
-            summary.textChunkCount += 1
-            const turn = ensureAiTurn()
-            if (!turn.textOpen) {
-              turn.blockIndex += 1
-              turn.textOpen = true
-              turn.textBuffer = ''
-              this.emitProtocolEvent({
-                method: 'messages',
-                params: {
-                  namespace: [],
-                  timestamp: Date.now(),
-                  node: 'agent',
-                  data: {
-                    event: 'content-block-start',
-                    index: turn.blockIndex,
-                    content: { type: 'text', text: '' },
-                  },
-                },
-              }, targetThreadId)
-            }
-            turn.textBuffer += delta
-            this.emitProtocolEvent({
-              method: 'messages',
-              params: {
-                namespace: [],
-                timestamp: Date.now(),
-                node: 'agent',
-                data: {
-                  event: 'content-block-delta',
-                  index: turn.blockIndex,
-                  delta: { type: 'text-delta', text: delta },
-                },
-              },
-            }, targetThreadId)
+            turn.handleEvent(knownType, parsedData)
+            this.callbacks.onRunUpdate?.({ ...summary })
           }
-        } else if (knownType === 'content_block') {
-          const imageBlock = normalizeImageContentBlock(parsedData)
-          if (imageBlock) {
-            summary.imageCount += 1
-            const turn = ensureAiTurn()
-            closeTextBlockIfOpen(turn)
-            turn.blockIndex += 1
-            turn.blocks.push(imageBlock)
-
-            this.emitProtocolEvent({
-              method: 'messages',
-              params: {
-                namespace: [],
-                timestamp: Date.now(),
-                node: 'agent',
-                data: {
-                  event: 'content-block-start',
-                  index: turn.blockIndex,
-                  content: imageBlock,
-                },
-              },
-            }, targetThreadId)
-            this.emitProtocolEvent({
-              method: 'messages',
-              params: {
-                namespace: [],
-                timestamp: Date.now(),
-                node: 'agent',
-                data: {
-                  event: 'content-block-finish',
-                  index: turn.blockIndex,
-                  content: imageBlock,
-                },
-              },
-            }, targetThreadId)
-          }
-        } else if (knownType === 'tool_start') {
-          const payload = (parsedData ?? {}) as { id?: string; name?: string }
-          const toolCallId = payload.id || `tool-${crypto.randomUUID().slice(0, 8)}`
-          const toolName = payload.name || 'unknown_tool'
-          summary.toolCallCount += 1
-
-          const turn = ensureAiTurn()
-          closeTextBlockIfOpen(turn)
-          turn.blockIndex += 1
-          const toolBlock: ContentBlock = {
-            type: 'tool_call',
-            id: toolCallId,
-            name: toolName,
-            args: {},
-          }
-          turn.blocks.push(toolBlock)
-          turn.toolCalls.push({
-            id: toolCallId,
-            name: toolName,
-            args: {},
-            type: 'tool_call',
-          })
-
-          this.emitProtocolEvent({
-            method: 'messages',
-            params: {
-              namespace: [],
-              timestamp: Date.now(),
-              node: 'agent',
-              data: {
-                event: 'content-block-start',
-                index: turn.blockIndex,
-                content: toolBlock,
-              },
-            },
-          }, targetThreadId)
-          this.emitProtocolEvent({
-            method: 'messages',
-            params: {
-              namespace: [],
-              timestamp: Date.now(),
-              node: 'agent',
-              data: {
-                event: 'content-block-finish',
-                index: turn.blockIndex,
-                content: toolBlock,
-              },
-            },
-          }, targetThreadId)
-          this.emitProtocolEvent({
-            method: 'tools',
-            params: {
-              namespace: [],
-              timestamp: Date.now(),
-              node: 'tools',
-              data: {
-                event: 'tool-started',
-                tool_call_id: toolCallId,
-                tool_name: toolName,
-                input: { question: summary.question },
-              },
-            },
-          }, targetThreadId)
-        } else if (knownType === 'tool_end') {
-          const payload = (parsedData ?? {}) as {
-            id?: string
-            name?: string
-            duration_ms?: number
-            status?: 'completed' | 'error'
-          }
-          const toolCallId = payload.id || ''
-          const toolName = payload.name || 'unknown_tool'
-          const durationMs = payload.duration_ms ?? 0
-          const failed = payload.status === 'error'
-
-          this.emitProtocolEvent({
-            method: 'tools',
-            params: {
-              namespace: [],
-              timestamp: Date.now(),
-              node: 'tools',
-              data: failed ? {
-                event: 'tool-error',
-                tool_call_id: toolCallId,
-                message: '工具执行失败',
-              } : {
-                event: 'tool-finished',
-                tool_call_id: toolCallId,
-                output: {
-                  tool: toolName,
-                  duration_ms: durationMs,
-                  status: 'completed',
-                },
-              },
-            },
-          }, targetThreadId)
-
-          // Close pre-tool AI message so post-tool model response starts cleanly
-          finishAiTurn()
-          threadHistory.push({
-            id: `tool-msg-${toolCallId || crypto.randomUUID().slice(0, 8)}`,
-            type: 'tool',
-            name: toolName,
-            tool_call_id: toolCallId,
-            status: failed ? 'error' : 'success',
-            content: JSON.stringify({ duration_ms: durationMs, status: failed ? 'error' : 'completed' }),
-          })
-        } else if (knownType === 'message_meta' || knownType === 'usage') {
-          if (parsedData && typeof parsedData === 'object') {
-            const rawObj = parsedData as Record<string, unknown>
-            const patch: IncomingMessageMetaPatch =
-              knownType === 'usage' && !('usage' in rawObj)
-                ? { usage: rawObj as MessageUsage }
-                : (rawObj as IncomingMessageMetaPatch)
-            applyMetaPatch(patch)
-          }
-        } else if (knownType === 'interrupted' || knownType === 'interrupt') {
-          finishAiTurn()
-          // The server's checkpoint ID must be sent back unchanged on resume.
-          const item = (parsedData as { items?: Array<{ id?: unknown; value?: unknown }> } | null)?.items?.[0]
-          if (typeof item?.id !== 'string') throw new Error('SSE 审批事件缺少有效 ID')
-          const interruptId = item.id
-          interruptPayload = {
-            id: interruptId,
-            value: item.value,
-          }
-          this.pendingInterruptByThread.set(targetThreadId, interruptPayload)
-          this.emitProtocolEvent({
-            method: 'input.requested',
-            params: {
-              namespace: [],
-              timestamp: Date.now(),
-              data: {
-                interrupt_id: interruptId,
-                payload: item.value,
-              },
-            },
-          }, targetThreadId)
-        } else if (knownType === 'done') {
-          receivedDone = true
-          if (parsedData && typeof parsedData === 'object') {
-            applyMetaPatch(parsedData as IncomingMessageMetaPatch)
-          }
-          finishAiTurn()
-        }
-
-        this.callbacks.onRunUpdate?.({ ...summary })
-      }
 
           try {
-            while (!receivedDone && !interruptPayload) {
+            while (!turn.isReceivedDone() && !turn.hasInterrupt()) {
               const { done, value } = await reader.read()
               if (done) break
               buffer += decoder.decode(value, { stream: true })
@@ -1188,11 +1545,11 @@ export class FastApiSseTransport implements AgentServerAdapter {
               buffer = parts.pop() ?? ''
               for (const frame of parts) {
                 processFrame(frame)
-                if (receivedDone || interruptPayload) break
+                if (turn.isReceivedDone() || turn.hasInterrupt()) break
               }
             }
 
-            if (!receivedDone && !interruptPayload && buffer.trim()) {
+            if (!turn.isReceivedDone() && !turn.hasInterrupt() && buffer.trim()) {
               processFrame(buffer)
             }
           } finally {
@@ -1200,7 +1557,7 @@ export class FastApiSseTransport implements AgentServerAdapter {
             reader.releaseLock()
           }
 
-          if (receivedDone || interruptPayload) {
+          if (turn.isReceivedDone() || turn.hasInterrupt()) {
             break
           }
           if (signal.aborted) {
@@ -1232,7 +1589,7 @@ export class FastApiSseTransport implements AgentServerAdapter {
           const canRetry = !approval && (summary.queued || usingCursor) && consecutiveRetries < maxRetries
           if (!canRetry) {
             if (!summary.queued && !usingCursor) {
-              rollbackSubmittedMessages()
+              turn.rollbackSubmittedMessages()
             }
             throw attemptErr
           }
@@ -1246,77 +1603,18 @@ export class FastApiSseTransport implements AgentServerAdapter {
       }
 
       if (finishedByCursor) {
-        finishAiTurn()
+        turn.finishAiTurn()
       }
 
-      this.emitProtocolEvent({
-        method: 'values',
-        params: {
-          namespace: [],
-          timestamp: Date.now(),
-          data: {
-            messages: threadHistory.map((m) => ({ ...m })),
-          },
-        },
-      }, targetThreadId)
-
-      if (interruptPayload) {
-        this.emitProtocolEvent({
-          method: 'lifecycle',
-          params: {
-            namespace: [],
-            timestamp: Date.now(),
-            data: { event: 'interrupted', graph_name: 'chat_sse' },
-          },
-        }, targetThreadId)
-        summary.status = 'interrupted'
-        summary.endedAt = Date.now()
-        this.callbacks.onRunUpdate?.({ ...summary })
-        return
-      }
-
-      this.emitProtocolEvent({
-        method: 'lifecycle',
-        params: {
-          namespace: [],
-          timestamp: Date.now(),
-          data: { event: 'completed', graph_name: 'chat_sse' },
-        },
-      }, targetThreadId)
-
-      summary.status = 'completed'
-      if (approval) this.pendingInterruptByThread.delete(targetThreadId)
-      summary.endedAt = Date.now()
-      this.callbacks.onRunUpdate?.({ ...summary })
+      turn.finalizeSuccess('chat_sse', Boolean(approval), true)
     } catch (err) {
-      finishAiTurn()
       const isAbort =
         signal.aborted ||
         (err instanceof DOMException && err.name === 'AbortError') ||
         (err instanceof Error && err.name === 'AbortError')
 
       if (isAbort) {
-        this.emitProtocolEvent({
-          method: 'values',
-          params: {
-            namespace: [],
-            timestamp: Date.now(),
-            data: {
-              messages: threadHistory.map((m) => ({ ...m })),
-            },
-          },
-        }, targetThreadId)
-        this.emitProtocolEvent({
-          method: 'lifecycle',
-          params: {
-            namespace: [],
-            timestamp: Date.now(),
-            data: { event: 'completed', graph_name: 'chat_sse' },
-          },
-        }, targetThreadId)
-        summary.status = 'aborted'
-        summary.endedAt = Date.now()
-        this.callbacks.onRunUpdate?.({ ...summary })
+        turn.finalizeAbort('chat_sse', true)
         return
       }
 
@@ -1335,18 +1633,7 @@ export class FastApiSseTransport implements AgentServerAdapter {
         elapsedMs: Date.now() - startedAt,
       })
 
-      this.emitProtocolEvent({
-        method: 'lifecycle',
-        params: {
-          namespace: [],
-          timestamp: Date.now(),
-          data: {
-            event: 'failed',
-            graph_name: 'chat_sse',
-            error: errorMessage,
-          },
-        },
-      }, targetThreadId)
+      turn.emitFailed('chat_sse', errorMessage)
 
       summary.status = 'error'
       summary.endedAt = Date.now()
@@ -1484,6 +1771,24 @@ function extractDecisionFromRespond(params: unknown): string {
 }
 
 class NonRetryableSseError extends Error {}
+
+function toKnownSseEventType(eventName: string): FastApiSseEventType {
+  if (
+    eventName === 'text_delta' ||
+    eventName === 'content_block' ||
+    eventName === 'tool_start' ||
+    eventName === 'tool_end' ||
+    eventName === 'message_meta' ||
+    eventName === 'usage' ||
+    eventName === 'interrupted' ||
+    eventName === 'interrupt' ||
+    eventName === 'done' ||
+    eventName === 'error'
+  ) {
+    return eventName
+  }
+  return 'unknown'
+}
 
 function waitWithAbort(ms: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) {

@@ -1,6 +1,16 @@
 <script setup lang="ts">
 import { nextTick, ref } from 'vue'
-import { Check, MessageSquare, Pencil, Pin, PinOff, Plus, RefreshCw, Trash2, X } from 'lucide-vue-next'
+import {
+  Check,
+  LogOut,
+  Pencil,
+  Pin,
+  PinOff,
+  Plus,
+  RefreshCw,
+  Trash2,
+  X,
+} from 'lucide-vue-next'
 
 export interface ConversationItem {
   id: string
@@ -11,13 +21,15 @@ export interface ConversationItem {
   isPinned?: boolean
 }
 
-defineProps<{
+const props = defineProps<{
   conversations: ConversationItem[]
   activeId: string | null
   disabled: boolean
   loading?: boolean
   error?: string | null
   busyId?: string | null
+  userName?: string
+  userSubtitle?: string
 }>()
 
 const emit = defineEmits<{
@@ -27,6 +39,7 @@ const emit = defineEmits<{
   togglePin: [id: string]
   rename: [id: string, title: string]
   refresh: []
+  logout: []
 }>()
 
 const editingId = ref<string | null>(null)
@@ -61,50 +74,71 @@ function commitRename(conv: ConversationItem): void {
 }
 
 function formatTimeLabel(conv: ConversationItem): string {
-  if (conv.isDraft) return '未发送'
+  if (conv.isDraft) return '草稿'
   const ts = conv.updatedAt ?? conv.createdAt
   if (!ts) return ''
   const d = new Date(ts)
   if (Number.isNaN(d.getTime())) return ''
   return d.toLocaleDateString('zh-CN', { month: '2-digit', day: '2-digit' })
 }
+
+function userInitial(): string {
+  const name = props.userName?.trim()
+  return name ? name.charAt(0).toUpperCase() : 'U'
+}
 </script>
 
 <template>
   <aside class="conv-sidebar">
     <div class="sidebar-top">
+      <div class="sidebar-brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none">
+            <path
+              d="M12 2.5v5.2m0 8.6v5.2M2.5 12h5.2m8.6 0h5.2M5.28 5.28l3.68 3.68m6.08 6.08 3.68 3.68M18.72 5.28l-3.68 3.68M8.96 15.04l-3.68 3.68"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+            />
+          </svg>
+        </span>
+        <span class="brand-name">Personal Agent</span>
+      </div>
+
       <button
         type="button"
         class="new-chat-btn"
         :disabled="disabled"
         @click="emit('create')"
       >
-        <Plus :size="15" />
+        <span class="new-chat-icon">
+          <Plus :size="14" />
+        </span>
         <span>新建对话</span>
       </button>
     </div>
 
     <div class="sidebar-header-row">
-      <span class="sidebar-label">会话列表（固定 UUID）</span>
+      <span class="sidebar-label">最近对话</span>
       <button
         type="button"
         class="refresh-btn"
-        title="从服务端刷新会话列表"
+        title="刷新列表"
         :disabled="disabled || loading"
         @click="emit('refresh')"
       >
-        <RefreshCw :size="13" :class="{ spin: loading }" />
+        <RefreshCw :size="12" :class="{ spin: loading }" />
       </button>
     </div>
 
     <div v-if="error" class="sidebar-error">{{ error }}</div>
 
     <div v-if="loading && conversations.length === 0" class="sidebar-loading">
-      正在加载历史会话...
+      正在加载历史对话...
     </div>
 
     <div v-else-if="!loading && conversations.length === 0" class="sidebar-empty">
-      暂无历史会话，点击「新建对话」开始
+      暂无对话记录，点击上方「新建对话」开始
     </div>
 
     <div v-else class="conv-list">
@@ -115,10 +149,6 @@ function formatTimeLabel(conv: ConversationItem): string {
         :class="{ active: conv.id === activeId, pinned: Boolean(conv.isPinned), disabled }"
         @click="!disabled && editingId !== conv.id && emit('select', conv.id)"
       >
-        <div class="conv-icon">
-          <Pin v-if="conv.isPinned" :size="14" />
-          <MessageSquare v-else :size="14" />
-        </div>
         <div class="conv-info">
           <div v-if="editingId === conv.id" class="rename-row" @click.stop>
             <input
@@ -127,14 +157,14 @@ function formatTimeLabel(conv: ConversationItem): string {
               type="text"
               class="rename-input"
               maxlength="80"
-              placeholder="输入会话名称"
+              placeholder="输入对话标题"
               @keydown.enter.prevent="commitRename(conv)"
               @keydown.esc.prevent="cancelRename"
             />
             <button
               type="button"
               class="rename-confirm-btn"
-              title="保存名称 (Enter)"
+              title="保存"
               @click.stop="commitRename(conv)"
             >
               <Check :size="13" />
@@ -142,13 +172,15 @@ function formatTimeLabel(conv: ConversationItem): string {
             <button
               type="button"
               class="rename-cancel-btn"
-              title="取消 (Esc)"
+              title="取消"
               @click.stop="cancelRename"
             >
               <X :size="13" />
             </button>
           </div>
+
           <div v-else class="conv-title-row">
+            <Pin v-if="conv.isPinned" :size="12" class="pin-inline-icon" />
             <div
               class="conv-title"
               :title="conv.title"
@@ -156,47 +188,62 @@ function formatTimeLabel(conv: ConversationItem): string {
             >
               {{ conv.title }}
             </div>
-            <span v-if="conv.isPinned" class="pin-tag">置顶</span>
-            <span class="conv-badge" :class="{ draft: conv.isDraft }">
+            <span class="conv-date" :class="{ draft: conv.isDraft }">
               {{ formatTimeLabel(conv) }}
             </span>
           </div>
-          <div class="conv-uuid" :title="`固定会话 ID: ${conv.id}`">
-            {{ conv.id }}
-          </div>
         </div>
+
         <div v-if="editingId !== conv.id" class="conv-actions">
           <button
             type="button"
             class="action-icon-btn rename-btn"
-            :title="conv.isDraft ? '发送首条消息后可重命名' : '重命名会话'"
+            :title="conv.isDraft ? '发送首条消息后可重命名' : '重命名'"
             :disabled="disabled || Boolean(conv.isDraft) || busyId === conv.id"
             @click.stop="startRename(conv)"
           >
-            <Pencil :size="13" />
+            <Pencil :size="12" />
           </button>
           <button
             type="button"
             class="action-icon-btn pin-btn"
             :class="{ pinned: conv.isPinned }"
-            :title="conv.isDraft ? '发送首条消息后可置顶' : conv.isPinned ? '取消置顶' : '置顶会话'"
+            :title="conv.isDraft ? '发送首条消息后可置顶' : conv.isPinned ? '取消置顶' : '置顶'"
             :disabled="disabled || Boolean(conv.isDraft) || busyId === conv.id"
             @click.stop="emit('togglePin', conv.id)"
           >
-            <PinOff v-if="conv.isPinned" :size="13" />
-            <Pin v-else :size="13" />
+            <PinOff v-if="conv.isPinned" :size="12" />
+            <Pin v-else :size="12" />
           </button>
           <button
             type="button"
             class="action-icon-btn delete-btn"
-            :title="conv.isDraft ? '删除未发送草稿' : '删除此会话'"
+            :title="conv.isDraft ? '删除草稿' : '删除对话'"
             :disabled="disabled || busyId === conv.id"
             @click.stop="emit('remove', conv.id)"
           >
-            <Trash2 :size="13" />
+            <Trash2 :size="12" />
           </button>
         </div>
       </div>
+    </div>
+
+    <div class="sidebar-footer">
+      <div class="user-card">
+        <span class="user-avatar">{{ userInitial() }}</span>
+        <div class="user-meta">
+          <div class="user-name">{{ userName || '当前用户' }}</div>
+          <div v-if="userSubtitle" class="user-sub">{{ userSubtitle }}</div>
+        </div>
+      </div>
+      <button
+        type="button"
+        class="logout-icon-btn"
+        title="退出登录"
+        @click="emit('logout')"
+      >
+        <LogOut :size="15" />
+      </button>
     </div>
   </aside>
 </template>
@@ -206,45 +253,86 @@ function formatTimeLabel(conv: ConversationItem): string {
   display: flex;
   flex-direction: column;
   height: 100%;
-  background: var(--bg-surface);
+  background: var(--bg-sidebar);
   border-right: 1px solid var(--border-subtle);
   min-width: 0;
+  user-select: none;
 }
 
 .sidebar-top {
-  padding: 12px;
-  border-bottom: 1px solid var(--border-subtle);
+  padding: 14px 12px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sidebar-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 2px 4px;
+}
+
+.brand-mark {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: var(--brand-soft);
+  color: var(--brand-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.brand-name {
+  font-family: var(--font-serif);
+  font-size: 15.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
 }
 
 .new-chat-btn {
   width: 100%;
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 8px 12px;
-  border-radius: 9px;
-  border: 1px solid var(--brand-primary);
-  background: var(--brand-soft);
-  color: var(--brand-primary);
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.new-chat-icon {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: var(--brand-primary);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
 }
 
 .new-chat-btn:hover:not(:disabled) {
-  background: var(--brand-primary);
-  color: #ffffff;
+  background: #ffffff;
+  border-color: var(--border-strong);
 }
 
 .new-chat-btn:disabled {
-  opacity: 0.5;
+  opacity: 0.55;
   cursor: not-allowed;
 }
 
 .sidebar-header-row {
-  padding: 10px 12px 6px;
+  padding: 10px 14px 4px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -255,37 +343,36 @@ function formatTimeLabel(conv: ConversationItem): string {
   font-size: 11px;
   font-weight: 600;
   color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.02em;
 }
 
 .refresh-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   border-radius: 6px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-app);
-  color: var(--text-secondary);
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
   cursor: pointer;
 }
 
 .refresh-btn:hover:not(:disabled) {
-  background: var(--bg-muted);
+  background: var(--bg-subtle);
   color: var(--text-primary);
 }
 
 .refresh-btn:disabled {
-  opacity: 0.5;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
 .sidebar-error {
-  margin: 0 10px 6px;
-  padding: 6px 8px;
-  border-radius: 7px;
+  margin: 4px 10px 6px;
+  padding: 7px 9px;
+  border-radius: 8px;
   background: var(--danger-soft);
   color: var(--danger);
   font-size: 11.5px;
@@ -293,10 +380,11 @@ function formatTimeLabel(conv: ConversationItem): string {
 
 .sidebar-loading,
 .sidebar-empty {
-  padding: 20px 14px;
+  flex: 1;
+  padding: 24px 16px;
   text-align: center;
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.6;
   color: var(--text-muted);
 }
 
@@ -306,52 +394,38 @@ function formatTimeLabel(conv: ConversationItem): string {
   padding: 4px 8px 12px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
 .conv-item {
+  position: relative;
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 9px 10px;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 9px;
   border-radius: 9px;
   border: 1px solid transparent;
   cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
 }
 
 .conv-item.pinned {
-  background: #f3f6fb;
+  background: rgba(217, 119, 87, 0.06);
 }
 
 .conv-item:hover:not(.disabled) {
-  background: var(--bg-app);
-}
-
-.conv-item.pinned:hover:not(.disabled) {
-  background: #eaf0f9;
+  background: #eae7de;
 }
 
 .conv-item.active,
 .conv-item.pinned.active {
-  background: var(--brand-soft);
-  border-color: #bfdbfe;
+  background: #e5e2d8;
+  border-color: var(--border-strong);
 }
 
 .conv-item.disabled {
-  opacity: 0.65;
+  opacity: 0.6;
   cursor: not-allowed;
-}
-
-.conv-icon {
-  margin-top: 2px;
-  color: var(--text-muted);
-  flex-shrink: 0;
-}
-
-.conv-item.pinned .conv-icon,
-.conv-item.active .conv-icon {
-  color: var(--brand-primary);
 }
 
 .conv-info {
@@ -362,54 +436,43 @@ function formatTimeLabel(conv: ConversationItem): string {
 .conv-title-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+  gap: 5px;
+  min-width: 0;
+}
+
+.pin-inline-icon {
+  color: var(--brand-primary);
+  flex-shrink: 0;
 }
 
 .conv-title {
   flex: 1;
   min-width: 0;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.pin-tag {
-  flex-shrink: 0;
-  font-size: 10px;
+.conv-item.active .conv-title {
   font-weight: 600;
-  padding: 1px 5px;
-  border-radius: 999px;
-  background: var(--brand-soft);
-  color: var(--brand-primary);
 }
 
-.conv-badge {
+.conv-date {
   flex-shrink: 0;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  padding: 1px 5px;
-  border-radius: 999px;
-  background: var(--bg-muted);
-  color: var(--text-muted);
-}
-
-.conv-badge.draft {
-  background: var(--brand-soft);
-  color: var(--brand-primary);
-}
-
-.conv-uuid {
-  margin-top: 2px;
-  font-family: var(--font-mono);
   font-size: 10.5px;
   color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+}
+
+.conv-date.draft {
+  color: var(--brand-hover);
+  font-weight: 600;
+}
+
+.conv-item:hover .conv-date {
+  display: none;
 }
 
 .rename-row {
@@ -457,19 +520,23 @@ function formatTimeLabel(conv: ConversationItem): string {
 }
 
 .rename-cancel-btn:hover {
-  background: var(--bg-muted);
+  background: var(--bg-subtle);
   color: var(--text-primary);
 }
 
 .conv-actions {
-  display: flex;
+  display: none;
   align-items: center;
-  gap: 2px;
+  gap: 1px;
   flex-shrink: 0;
 }
 
+.conv-item:hover .conv-actions,
+.conv-item.active .conv-actions {
+  display: flex;
+}
+
 .action-icon-btn {
-  opacity: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -478,25 +545,19 @@ function formatTimeLabel(conv: ConversationItem): string {
   border-radius: 6px;
   border: none;
   background: transparent;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   cursor: pointer;
   flex-shrink: 0;
-  transition: opacity 0.15s ease, background-color 0.15s ease, color 0.15s ease;
-}
-
-.conv-item:hover .action-icon-btn,
-.conv-item.active .action-icon-btn,
-.action-icon-btn.pin-btn.pinned {
-  opacity: 1;
-}
-
-.action-icon-btn.rename-btn:hover:not(:disabled) {
-  background: var(--bg-muted);
-  color: var(--text-primary);
+  transition: background-color 0.14s ease, color 0.14s ease;
 }
 
 .action-icon-btn.pin-btn.pinned {
   color: var(--brand-primary);
+}
+
+.action-icon-btn.rename-btn:hover:not(:disabled) {
+  background: rgba(20, 20, 19, 0.08);
+  color: var(--text-primary);
 }
 
 .action-icon-btn.pin-btn:hover:not(:disabled) {
@@ -512,5 +573,75 @@ function formatTimeLabel(conv: ConversationItem): string {
 .action-icon-btn:disabled {
   opacity: 0.35;
   cursor: not-allowed;
+}
+
+.sidebar-footer {
+  padding: 10px 12px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.user-card {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+}
+
+.user-avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  background: var(--text-primary);
+  color: var(--bg-app);
+  font-size: 12.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.user-meta {
+  min-width: 0;
+}
+
+.user-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.user-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.logout-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.logout-icon-btn:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 </style>
