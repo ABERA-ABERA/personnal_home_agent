@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 
 AgentType = Literal["normal_agent", "normal_subAgents", "browser_agent", "search_agent"]
-RunStatus = Literal["queued", "running", "paused", "cancelling", "cancelled", "completed", "failed"]
+RunStatus = Literal["queued", "running", "paused", "waiting_approval", "cancelling", "cancelled", "completed", "failed"]
 TERMINAL = {"completed", "cancelled", "failed"}
 
 

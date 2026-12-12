@@ -7,6 +7,7 @@ from fastapi import Depends, HTTPException
 
 from Core.checkpointer import build_thread_id
 from Domain.VO.ConversationVO import ConversationMessageVO, ConversationSessionVO
+from Service.AgentApprovalService import AgentApprovalService, AgentApprovalServiceDep
 from Mapper.ConversationMessageMapper import (
     ConversationMessageMapper,
     ConversationMessageMapperDep,
@@ -16,8 +17,9 @@ from Mapper.ConversationMessageMapper import (
 class ConversationService:
     """按已验证的用户 ID 查询和修改会话。"""
 
-    def __init__(self, mapper: ConversationMessageMapper) -> None:
+    def __init__(self, mapper: ConversationMessageMapper, approvals: AgentApprovalService | None = None) -> None:
         self.mapper = mapper
+        self.approvals = approvals
 
     async def list_sessions(self, user_id: UUID) -> list[ConversationSessionVO]:
         """返回当前用户的会话摘要，置顶优先。"""
@@ -60,6 +62,8 @@ class ConversationService:
         thread_id = self._thread_id(user_id, session_id)
         if not await self.mapper.soft_delete(user_id, thread_id):
             raise HTTPException(status_code=404, detail="会话不存在")
+        if self.approvals:
+            await self.approvals.cancel_thread(self.mapper.db, user_id, thread_id)
 
     async def rename(self, user_id: UUID, session_id: str, title: str) -> None:
         """修改会话的显示名称。"""
@@ -77,8 +81,9 @@ class ConversationService:
 
 def get_conversation_service(
     mapper: ConversationMessageMapperDep,
+    approvals: AgentApprovalServiceDep,
 ) -> ConversationService:
-    return ConversationService(mapper)
+    return ConversationService(mapper, approvals)
 
 
 ConversationServiceDep = Annotated[

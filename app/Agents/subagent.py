@@ -13,6 +13,7 @@ from langchain_core.messages import ToolMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from typing_extensions import TypedDict
 
+from app.Agents.approval_center import approval_middleware
 from app.RAG.DataSaver import RAG_Tools
 from app.Tools.Mytools import compute, web_search
 from Domain.DTO.SubagentDTO import AgentRunState
@@ -30,6 +31,7 @@ ToolpermissionDict = {
 SUBAGENT_PROMPT = (
     "只执行收到的子任务。虚拟根目录 / 是本次任务的私有工作区，包含主助手授权目录中的输入文件。"
     "将产物写到该目录中，使用绝对虚拟路径。用 write_todos 维护多步任务进展。"
+    "未获主助手预授权的工具会由系统逐次向用户询问。拒绝后改用其他方法或说明限制，不重复申请同一操作。"
     "完成时调用 TaskSummary，简要说明结果与限制，系统会从实际文件生成产物清单。"
 )
 
@@ -41,10 +43,10 @@ class TaskSummary(TypedDict):
 
 
 class _ChildPermissions(AgentMiddleware):
-    """Deep Agents 会自动提供 task，子任务只能使用本次授权的工具。"""
+    """硬性限制当前类型可用的工具，审批不能绕过该限制。"""
 
-    def __init__(self, allowed: list[str]):
-        self.allowed = {*allowed, "write_todos", "TaskSummary"}
+    def __init__(self, allowed: set[str]):
+        self.allowed = {*allowed, "TaskSummary"}
 
     async def awrap_model_call(self, request, handler):
         tools = [item for item in request.tools if item.name in self.allowed]
@@ -59,15 +61,16 @@ class _ChildPermissions(AgentMiddleware):
         return await handler(request)
 
 
+def _available_tools(agent_type: str) -> set[str]:
+    return {*ToolpermissionDict[agent_type], *_WORKSPACE_TOOLS, "write_todos"}
+
+
 def allowed_tools(agent_type: str, requested: list[str]) -> list[str]:
+    """工作区决定能访问的位置，只有显式预授权才跳过本次工具审批。"""
     permissions = set(requested)
-    denied = permissions.difference(ToolpermissionDict[agent_type], _WORKSPACE_TOOLS, {"write_todos"})
+    denied = permissions.difference(_available_tools(agent_type))
     if denied:
         raise ValueError("不支持或未授权的子任务工具：" + ", ".join(sorted(denied)))
-    workspace = permissions.intersection(_WORKSPACE_TOOLS)
-    if not workspace:
-        permissions.update(_WORKSPACE_TOOLS)
-    permissions.add("read_file")
     return sorted(permissions)
 
 
@@ -112,18 +115,18 @@ def artifact_files(
 
 def build_child_agent(run: AgentRunState, model: BaseChatModel, checkpointer: BaseCheckpointSaver):
     permissions = run.agent.allowed_tools
+    available = _available_tools(run.agent.type)
     backend = StateBackend()
     return create_deep_agent(
         model=model,
-        tools=[_EXTRA_TOOLS[name] for name in permissions if name in _EXTRA_TOOLS],
-        system_prompt=run.agent.system_prompt,
+        tools=[item for name, item in _EXTRA_TOOLS.items() if name in available],
+        system_prompt=run.agent.system_prompt + "已预授权的工具为 " + ("、".join(permissions) or "无"),
         backend=backend,
         middleware=[
-            FilesystemMiddleware(
-                backend=backend, tools=[name for name in _WORKSPACE_TOOLS if name in permissions],
-            ),
+            FilesystemMiddleware(backend=backend, tools=list(_WORKSPACE_TOOLS)),
             TodoListMiddleware(),
-            _ChildPermissions(permissions),
+            _ChildPermissions(available),
+            *approval_middleware(available, permissions),
         ],
         response_format=ToolStrategy(TaskSummary),
         checkpointer=checkpointer,

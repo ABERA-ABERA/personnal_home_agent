@@ -29,6 +29,7 @@ from Core.property.redis_properties import user_token_key
 from Core.redis import RedisStore, get_redis
 from Core.security import get_current_user
 from Domain.Entity.ConversationMessage import ConversationMessage
+from Domain.Entity.AgentApproval import AgentApproval
 from Domain.Entity.ConversationSession import ConversationSession
 from Mapper.ConversationMessageMapper import ConversationDeletedError, ConversationMessageMapper
 from Mapper.UserMapper import get_user_mapper
@@ -365,7 +366,7 @@ class _AsyncTestSession:
         self.session.flush()
 
 
-class ConversationMutationTests(LoggedIsolatedAsyncioTestCase):
+class ConversationTestFixture(LoggedIsolatedAsyncioTestCase):
     """用真实路由、JWT 校验、Service 和 Mapper 验证会话变更。"""
 
     async def asyncSetUp(self):
@@ -403,6 +404,7 @@ class ConversationMutationTests(LoggedIsolatedAsyncioTestCase):
             sqlite_connection = connection.connection.driver_connection
             sqlite_connection.create_function("hashtextextended", 2, lambda key, seed: 0)
             sqlite_connection.create_function("pg_advisory_xact_lock", 1, lambda key: None)
+            AgentApproval.__table__.create(connection)
 
         self.app = FastAPI()
         self.app.include_router(router)
@@ -470,6 +472,8 @@ class ConversationMutationTests(LoggedIsolatedAsyncioTestCase):
         LOGGER.info("输出：HTTP %s body=%s", response.status_code, response.text)
         return response
 
+
+class ConversationMutationTests(ConversationTestFixture):
     async def _pin(self, session_id, value, *, user, **kwargs):
         return await self._request("PATCH", f"/conversations/{session_id}/pin",
                                    user=user, json={"is_pinned": value}, **kwargs)
@@ -485,7 +489,7 @@ class ConversationMutationTests(LoggedIsolatedAsyncioTestCase):
 
         model = ChildModel(responses=[
             tool_call("subAgentsAsTool", name="writer", agentsID="a", TaskPrompte="write report",
-                      type="normal_agent", toolsPermission=[], workspace="/reports"),
+                      type="normal_agent", toolsPermission=["write_file"], workspace="/reports"),
             AIMessage(content="queued"),
             tool_call("write_file", file_path="/result.md", content="artifact contents"),
             tool_call("TaskSummary", summary="report written"),

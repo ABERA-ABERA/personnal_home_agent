@@ -12,9 +12,10 @@ from deepagents.backends.protocol import FileData
 from langchain_core.language_models import BaseChatModel
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph.state import CompiledStateGraph
-from langgraph.types import StateSnapshot
+from langgraph.types import Command, StateSnapshot
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.Agents.subagent import (
     SUBAGENT_PROMPT, allowed_tools, artifact_files, build_child_agent, virtual_path, workspace_inputs,
@@ -28,6 +29,7 @@ from Domain.DTO.SubagentDTO import (
     TERMINAL, AgentMetadata, AgentRunState, AgentType, SubagentResult, WorkspaceState,
 )
 from Mapper.ConversationMessageMapper import ConversationDeletedError
+from Service.AgentApprovalService import AgentApprovalService
 
 
 logger = logging.getLogger(__name__)
@@ -46,9 +48,11 @@ class AgentManager:
     def __init__(
         self, redis: RedisStore, checkpointer: BaseCheckpointSaver, model: BaseChatModel,
         notify_main_agent: NotifyParent, *, reader: Redis | None = None,
+        approvals: AgentApprovalService | None = None,
     ):
         self.redis = redis
-        self.queue = SubagentQueue(redis, reader)
+        self.queue = approvals.queue if approvals else SubagentQueue(redis, reader)
+        self.approvals = approvals
         self.checkpointer = checkpointer
         self.model = model
         self.notify_main_agent = notify_main_agent
@@ -102,7 +106,7 @@ class AgentManager:
             if action == "stop":
                 run.status = "cancelling"
                 run.workspace.current_action = "正在停止并清理产物"
-            elif action == "pause":
+            elif action == "pause" and current.status != "waiting_approval":
                 run.status = "paused"
                 run.workspace.current_action = "已请求在当前步骤后挂起"
             elif action == "resume" and current.status == "paused":
@@ -155,7 +159,7 @@ class AgentManager:
         async with acquire_session_fence(self.redis, f"subagent:{run_id}") as fence:
             with fence.guard():
                 run = await self.queue.get(run_id)
-                if not run or run.status in TERMINAL or run.status == "paused":
+                if not run or run.status in TERMINAL or run.status in {"paused", "waiting_approval"}:
                     return
                 if run.status == "cancelling":
                     await self._cancel(run)
@@ -163,7 +167,11 @@ class AgentManager:
                 try:
                     agent = build_child_agent(run, self.model, self.checkpointer)
                     await self._run_steps(run, agent)
-                except (RedisError, SessionFenceUnavailableError):
+                except ConversationDeletedError:
+                    current = await self.queue.get(run_id)
+                    if current and current.status not in TERMINAL:
+                        await self._cancel(current)
+                except (RedisError, SQLAlchemyError, SessionFenceUnavailableError):
                     raise
                 except Exception as error:
                     logger.warning("子任务执行失败 run=%s error=%s", run_id, type(error).__name__)
@@ -178,6 +186,8 @@ class AgentManager:
 
     async def _cancel(self, run: AgentRunState) -> None:
         # 仅删除本任务专用的子线程。产物只有成功完成后才会合并到主线程。
+        if self.approvals:
+            await self.approvals.cancel(run)
         await self.checkpointer.adelete_thread(run.child_thread_id)
         cancelled = run.model_copy(deep=True)
         cancelled.status = "cancelled"
@@ -200,23 +210,35 @@ class AgentManager:
         sources = await self.queue.inputs(run.run_id)
         while True:
             current = await self.queue.get(run.run_id)
-            if current is None or current.status == "paused" or current.status in TERMINAL:
+            if current is None or current.status in {"paused", "waiting_approval"} or current.status in TERMINAL:
                 return
             if current.status == "cancelling":
                 await self._cancel(current)
                 return
-            if snapshot.values and not snapshot.next:
+            if snapshot.interrupts:
+                if not self.approvals:
+                    raise RuntimeError("子任务审批服务未配置")
+                inputs = await self.approvals.request_or_resume(current, snapshot.interrupts)
+                if inputs is None:
+                    waiting = current.model_copy(deep=True)
+                    waiting.status = "waiting_approval"
+                    waiting.workspace.current_action = "等待用户审批工具调用"
+                    if await self.queue.save(current, waiting):
+                        return
+                    continue
+            elif snapshot.values and not snapshot.next:
                 await self._save_progress(current, snapshot, sources)
                 return
+            else:
+                inputs = None if snapshot.values else {"messages": [("user", run.task_description)], "files": sources}
             if current.step_count >= 60:
                 raise RuntimeError("子任务超过执行步数限制")
-            inputs = None if snapshot.values else {"messages": [("user", run.task_description)], "files": sources}
             if not await self._invoke_step(run, agent, inputs):
                 return
             snapshot = await agent.aget_state(run.config)
             await self._save_progress(current, snapshot, sources)
 
-    async def _invoke_step(self, run: AgentRunState, agent: CompiledStateGraph, inputs: dict | None) -> bool:
+    async def _invoke_step(self, run: AgentRunState, agent: CompiledStateGraph, inputs: dict | Command | None) -> bool:
         """挂起等当前节点写完检查点，停止则先取消执行，再清理子线程。"""
         invocation = asyncio.create_task(agent.ainvoke(
             inputs, config=run.config, interrupt_after=["model", "tools"], durability="sync",

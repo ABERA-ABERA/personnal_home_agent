@@ -70,7 +70,7 @@ class SubagentTests(unittest.IsolatedAsyncioTestCase):
             tool_call_id="test-1", store=None,
         )
         self.arguments = dict(
-            name="test", TaskPrompte="write a report", toolsPermission=["compute"],
+            name="test", TaskPrompte="write a report", toolsPermission=["compute", "write_file"],
             agentsID="writer", type="normal_agent", workspace="/reports", runtime=self.runtime,
         )
 
@@ -107,7 +107,9 @@ class SubagentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(run.result.artifacts, [expected])
         self.assertEqual(files[expected]["content"], "test artifact")
         self.assertIn("compute", self.model.bound)
-        self.assertFalse(set(self.model.bound) & {"web_search", "task", "shell", "execute"})
+        self.assertIn("web_search", self.model.bound)
+        self.assertNotIn("web_search", run.agent.allowed_tools)
+        self.assertFalse(set(self.model.bound) & {"task", "shell", "execute"})
         self.assertEqual(await tools.listRuningSubagents.ainvoke({"runtime": self.runtime}), [])
         self.assertFalse(self.worker.active_runtimes)
         await self.manager.deliver(run_id)

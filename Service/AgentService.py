@@ -20,6 +20,7 @@ from starlette.requests import HTTPConnection
 from Core.checkpointer import build_thread_id
 from Core.property.redis_properties import active_chat_key
 from Core.redis import RedisStore
+from Core.subagent_queue import SubagentQueue
 from Core.session_fence import (
     SessionBusyError,
     SessionFence,
@@ -30,6 +31,7 @@ from Domain.DTO.AgentDTO import AgentChatTask, ApprovalDecision
 from Domain.DTO.SubagentDTO import AgentRunState
 from Mapper.ConversationMessageMapper import ConversationDeletedError, ConversationMessageMapper
 from Service.AgentManager import AgentManager
+from Service.AgentApprovalService import AgentApprovalService
 
 
 logger = logging.getLogger(__name__)
@@ -65,9 +67,8 @@ class AgentService:
         self._redis = redis
         self._stream_chat = stream_chat
         self._streaming_agent = build_streaming_agent(checkpointer)
-        self.agent_manager = AgentManager(
-            redis, checkpointer, model, self._subagent_reply, reader=stream_reader,
-        )
+        self.approvals = AgentApprovalService(session_factory, redis, SubagentQueue(redis, stream_reader))
+        self.agent_manager = AgentManager(redis, checkpointer, model, self._subagent_reply, approvals=self.approvals)
 
     async def _subagent_reply(self, run: AgentRunState, files: dict[str, FileData]) -> UUID:
         """由完成监听器持有主会话租约，追加一条可重放的助手消息。"""

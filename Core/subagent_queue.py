@@ -110,8 +110,10 @@ class SubagentQueue:
                     pipe.hdel(_active(run.thread_id), run.agent.agent_id)
                     pipe.zrem(JOBS, run.run_id)
                     pipe.zadd(EVENTS, {run.run_id: time()})
-                elif run.status == "paused":
+                elif run.status in {"paused", "waiting_approval"}:
                     pipe.zrem(JOBS, run.run_id)
+                    if run.status == "waiting_approval":
+                        self._approval_event(pipe, run)
                 else:
                     delay = 60 if run.status == "running" else 0
                     pipe.zadd(JOBS, {run.run_id: time() + delay})
@@ -123,6 +125,19 @@ class SubagentQueue:
     async def claim(self, queue: str) -> str | None:
         now = time()
         return await self.client.eval(_CLAIM, 1, queue, now, now + 60)
+
+    @staticmethod
+    def _approval_event(pipe, run: AgentRunState) -> None:
+        key = _stream(run.user_id)
+        pipe.xadd(key, {
+            "event": "approval_changed", "session_id": run.session_id, "run_id": run.run_id,
+        }, maxlen=1000, approximate=True)
+        pipe.expire(key, _RETENTION)
+
+    async def approval_changed(self, run: AgentRunState) -> None:
+        async with self.client.pipeline() as pipe:
+            self._approval_event(pipe, run)
+            await pipe.execute()
 
     async def retry(self, queue: str, run_id: str, delay: float = 1) -> None:
         await self.client.zadd(queue, {run_id: time() + delay}, xx=True)
@@ -148,7 +163,7 @@ class SubagentQueue:
                 yield None
             for _, entries in batches:
                 for cursor, fields in entries:
-                    yield {"type": "subagent_reply", "id": cursor, "data": fields}
+                    yield {"type": fields.pop("event", "subagent_reply"), "id": cursor, "data": fields}
 
     @staticmethod
     def valid_cursor(cursor: str) -> bool:

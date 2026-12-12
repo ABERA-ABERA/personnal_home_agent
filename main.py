@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from Controller.agentController import router as agent_router
+from Controller.agentApprovalController import router as approval_router
 from Controller.conversationController import router as conversation_router
 from Controller.userCtroller import router as user_router
 from Core.checkpointer import postgres_checkpointer_lifespan
@@ -44,6 +45,7 @@ app = FastAPI(lifespan=lifespan)
 app.include_router(user_router)
 app.include_router(conversation_router)
 app.include_router(agent_router)
+app.include_router(approval_router)
 
 app.add_middleware(
     CORSMiddleware,

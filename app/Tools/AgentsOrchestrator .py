@@ -38,7 +38,9 @@ async def subAgentsAsTool(
     """异步提交子任务，立即返回 run_id 和排队状态。每个活动子 Agent 使用不同 agentsID。
 
     TaskPrompte 是完整的独立任务。workspace 中的文本作为输入副本，子任务看到的根目录为 /。
-    toolsPermission 列出额外授权，空列表仅使用私有文件和计划工具。
+    toolsPermission 仅列出要预授权的工具，空列表表示不预授权。各类型均可指定
+    ls、read_file、write_file、edit_file、glob、grep、write_todos。workspace 只限定文件范围。
+    该类型支持但未预授权的工具逐次向用户申请，仅允许本次调用。普通恢复无法代替用户批准。
     normal_agent 可选 compute、web_search 和知识库工具，browser_agent 可选 web_search，
     search_agent 可选 web_search、rag_search、rag_search_by_payload、rag_search_by_time_range。
     完成后主 Agent 会收到总结和实际产物路径，自动向当前会话追加回复。
@@ -58,7 +60,7 @@ async def subAgentsAsTool(
 
 @tool
 async def listRuningSubagents(runtime: ToolRuntime[AgentContext]) -> list[dict]:
-    """列出当前会话的排队、执行、挂起和清理中的子任务及其 run_id。"""
+    """列出当前会话的排队、执行、等待审批、挂起和清理中的子任务及其 run_id。"""
     with _manager(runtime) as manager:
         runs = await manager.queue.active(runtime.context.thread_id)
     return [run.report() for run in runs]
