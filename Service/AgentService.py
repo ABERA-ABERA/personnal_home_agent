@@ -8,14 +8,17 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from anyio import CancelScope
+from deepagents.backends.protocol import FileData
 from fastapi import Depends
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.types import Command
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from starlette.requests import HTTPConnection
 
 from Core.checkpointer import build_thread_id
+from Core.property.redis_properties import active_chat_key
 from Core.redis import RedisStore
 from Core.session_fence import (
     SessionBusyError,
@@ -24,7 +27,9 @@ from Core.session_fence import (
     acquire_session_fence,
 )
 from Domain.DTO.AgentDTO import AgentChatTask, ApprovalDecision
+from Domain.DTO.SubagentDTO import AgentRunState
 from Mapper.ConversationMessageMapper import ConversationDeletedError, ConversationMessageMapper
+from Service.AgentManager import AgentManager
 
 
 logger = logging.getLogger(__name__)
@@ -51,14 +56,48 @@ class AgentService:
         checkpointer: BaseCheckpointSaver,
         session_factory: async_sessionmaker[AsyncSession],
         redis: RedisStore,
+        stream_reader: Redis | None = None,
     ) -> None:
-        from app.mainAgentbuilder import build_streaming_agent, stream_chat
+        from app.Agents.mainAgentbuilder import build_streaming_agent, model, stream_chat
 
         self._checkpointer = checkpointer
         self._session_factory = session_factory
         self._redis = redis
         self._stream_chat = stream_chat
         self._streaming_agent = build_streaming_agent(checkpointer)
+        self.agent_manager = AgentManager(
+            redis, checkpointer, model, self._subagent_reply, reader=stream_reader,
+        )
+
+    async def _subagent_reply(self, run: AgentRunState, files: dict[str, FileData]) -> UUID:
+        """由完成监听器持有主会话租约，追加一条可重放的助手消息。"""
+        from app.Agents.mainAgentbuilder import review_subagent
+
+        snapshot = await self._available_snapshot(run.user_id, run.thread_id)
+        if snapshot.interrupts or await self._redis.get(active_chat_key(run.thread_id)):
+            raise SessionBusyError
+        message_id = UUID(run.run_id)
+        previous = next((
+            message for message in snapshot.values.get("messages", [])
+            if isinstance(message, AIMessage) and message.id == run.run_id
+        ), None)
+        if previous is None:
+            content = await review_subagent(run, files)
+            if not content:
+                raise ValueError("子任务复核未返回正文")
+            await self._streaming_agent.aupdate_state(
+                {"configurable": {"thread_id": run.thread_id}},
+                {"messages": [AIMessage(content=content, id=run.run_id)], "files": files},
+            )
+        else:
+            content = previous.text
+        async with self._session_factory() as db:
+            async with db.begin():
+                await ConversationMessageMapper(db).create(
+                    user_id=run.user_id, thread_id=run.thread_id, role=1,
+                    content=content, message_id=message_id,
+                )
+        return message_id
 
     @asynccontextmanager
     async def open_stream(
@@ -178,6 +217,7 @@ class AgentService:
             session_id=session_id,
             checkpointer=self._checkpointer,
             plain_text=True,
+            agent_manager=self.agent_manager,
         )
         try:
             while True:

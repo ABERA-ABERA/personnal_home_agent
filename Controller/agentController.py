@@ -74,6 +74,21 @@ def get_agent_chat_queue(request: Request) -> AgentChatQueue:
     return request.app.state.agent_chat_queue
 
 
+@router.get("/chat/notifications", response_class=StreamingResponse, responses=_SSE_RESPONSES)
+async def chat_notifications(
+    current_user: CurrentUser,
+    agent_service: AgentServiceDep,
+    last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
+) -> StreamingResponse:
+    queue = agent_service.agent_manager.queue
+    if last_event_id is not None and not queue.valid_cursor(last_event_id):
+        raise HTTPException(422, detail="通知游标无效。")
+    return StreamingResponse(
+        sse_frames(queue.replies(current_user["user_id"], last_event_id)),
+        media_type="text/event-stream", headers=_SSE_HEADERS,
+    )
+
+
 @router.get("/chat/stream/{streamid}", response_class=StreamingResponse, responses=_SSE_RESPONSES)
 async def chat_sse(
     streamid: str,

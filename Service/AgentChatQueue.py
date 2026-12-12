@@ -15,6 +15,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from Core.checkpointer import build_thread_id
+from Core.property.redis_properties import active_chat_key
 from Core.redis import RedisStore
 from Core.session_fence import SessionBusyError, SessionFence, SessionFenceUnavailableError, acquire_session_fence
 from Domain.DTO.AgentDTO import AgentChatTask
@@ -289,7 +290,7 @@ class AgentChatQueue:
 
     @staticmethod
     def _active_key(thread_id: str) -> str:
-        return f"{_PREFIX}:active:{thread_id}"
+        return active_chat_key(thread_id)
 
     @staticmethod
     def _state_key(task_id: UUID) -> str:

@@ -1,6 +1,6 @@
 import ast
 import operator
-from tavily import TavilyClient, TavilyError
+from tavily import AsyncTavilyClient
 import os
 from dotenv import load_dotenv
 from langchain.tools import tool
@@ -11,8 +11,8 @@ load_dotenv()
 @tool
 async def web_search(query: str) -> list[dict[str, object]]:
     """use this tool to search the web for information."""
-    client = TavilyClient(os.getenv("TAVILY_API_KEY"))
-    response = client.search(
+    client = AsyncTavilyClient(os.getenv("TAVILY_API_KEY"))
+    response = await client.search(
         query=query,
         search_depth="advanced",
         include_favicon=True,

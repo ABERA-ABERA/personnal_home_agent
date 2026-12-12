@@ -111,10 +111,10 @@ class AgentRouteTests(unittest.IsolatedAsyncioTestCase):
         self.mapper = SimpleNamespace(is_thread_deleted=AsyncMock(return_value=False), create=create)
         self.enterContext(patch("Service.AgentService.ConversationMessageMapper", return_value=self.mapper))
         with (
-            patch("app.mainAgentbuilder.build_streaming_agent", return_value=SimpleNamespace(
+            patch("app.Agents.mainAgentbuilder.build_streaming_agent", return_value=SimpleNamespace(
                 aget_state=AsyncMock(return_value=self.snapshot),
             )),
-            patch("app.mainAgentbuilder.stream_chat", self._stream),
+            patch("app.Agents.mainAgentbuilder.stream_chat", self._stream),
         ):
             service = AgentService(
                 checkpointer=None,

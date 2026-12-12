@@ -1,6 +1,8 @@
 """会话查询、置顶、改名及软删除的权限与边界测试。"""
 
+import asyncio
 import hashlib
+import json
 import unittest
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -11,17 +13,20 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import UUID, uuid4
 
 import jwt
+from fakeredis.aioredis import FakeRedis
 from fastapi import FastAPI, HTTPException
 from httpx import ASGITransport, AsyncClient
+from langchain_core.messages import AIMessage
+from langgraph.checkpoint.memory import InMemorySaver
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session
 
 from Core import security
-from Controller.agentController import router as agent_router
+from Controller.agentController import chat_notifications, router as agent_router
 from Controller.conversationController import router
 from Core.property.redis_properties import user_token_key
-from Core.redis import get_redis
+from Core.redis import RedisStore, get_redis
 from Core.security import get_current_user
 from Domain.Entity.ConversationMessage import ConversationMessage
 from Domain.Entity.ConversationSession import ConversationSession
@@ -31,6 +36,7 @@ from Service.AgentService import AgentService
 from Service.AgentChatQueue import AgentChatQueue
 from Service.ConversationService import ConversationService
 from Service.ConversationService import get_conversation_service
+from tests.test_subagents import ChildModel, tool_call
 
 
 LOG_PATH = Path(__file__).resolve().parent / "test_file" / "test_conversations.log"
@@ -404,7 +410,7 @@ class ConversationMutationTests(LoggedIsolatedAsyncioTestCase):
         self.app.state.db_sessionmaker = lambda: _AsyncTestSession(self.engine)
         self.streaming_agent = SimpleNamespace(aget_state=AsyncMock())
         self.session_lock = SimpleNamespace(acquire=AsyncMock(return_value=True), release=AsyncMock())
-        with patch("app.mainAgentbuilder.build_streaming_agent", return_value=self.streaming_agent):
+        with patch("app.Agents.mainAgentbuilder.build_streaming_agent", return_value=self.streaming_agent):
             self.app.state.agent_service = AgentService(
                 checkpointer=None,
                 session_factory=self.app.state.db_sessionmaker,
@@ -472,6 +478,71 @@ class ConversationMutationTests(LoggedIsolatedAsyncioTestCase):
         response = await self._request("GET", "/conversations", user=user)
         self.assertEqual(response.status_code, 200, response.text)
         return [(item["session_id"], item["is_pinned"]) for item in response.json()]
+
+    async def test_subagent_reply_is_saved_once_and_streamed_to_its_owner(self):
+        """主 Agent 委派、子任务产出、主 Agent 复核、重投去重与独立 SSE。"""
+        from app.Agents import mainAgentbuilder as builder
+
+        model = ChildModel(responses=[
+            tool_call("subAgentsAsTool", name="writer", agentsID="a", TaskPrompte="write report",
+                      type="normal_agent", toolsPermission=[], workspace="/reports"),
+            AIMessage(content="queued"),
+            tool_call("write_file", file_path="/result.md", content="artifact contents"),
+            tool_call("TaskSummary", summary="report written"),
+            AIMessage(content="reviewed result"),
+        ])
+        self.enterContext(patch.object(builder, "model", model))
+        client = await self.enterAsyncContext(FakeRedis(decode_responses=True))
+        saver = InMemorySaver()
+        service = AgentService(
+            checkpointer=saver, redis=RedisStore(client), session_factory=self.app.state.db_sessionmaker,
+        )
+        self.app.state.agent_service = service
+        manager = service.agent_manager
+        thread_id = f"{self.owner}:first"
+        config = {"configurable": {"thread_id": thread_id}}
+        with patch.object(builder, "MCPAdapter", side_effect=OSError("offline")):
+            async with service.open_stream(user_id=self.owner, session_id="first", request="delegate") as events:
+                original = [event async for event in events]
+        self.assertEqual(original[-1]["type"], "done")
+        self.assertIn("subAgentsAsTool", [event["data"]["name"] for event in original if event["type"] == "tool_start"])
+        run, = await manager.queue.active(thread_id)
+        self.assertEqual(run.status, "queued")
+        await manager.execute(run.run_id)
+        result_path = f"/reports/{run.run_id}/result.md"
+        model.responses.insert(4, tool_call("read_file", file_path=result_path))
+        with patch.object(manager.queue, "acknowledge", side_effect=TimeoutError):
+            with self.assertRaises(TimeoutError):
+                await manager.deliver(run.run_id)
+        self.assertEqual(set(model.bound), {"ls", "read_file"})
+        await manager.deliver(run.run_id)
+        snapshot = await builder.build_streaming_agent(saver).aget_state(config)
+        self.assertEqual(snapshot.next, ())
+        self.assertEqual(snapshot.values["files"][result_path]["content"], "artifact contents")
+        self.assertEqual(sum(m.id == run.run_id for m in snapshot.values["messages"]), 1)
+        history = await self._request("GET", "/conversations/first/messages", user=self.owner)
+        self.assertEqual(history.status_code, 200)
+        self.assertEqual([row["content"] for row in history.json()[-3:]], ["delegate", "queued", "reviewed result"])
+        records = [message for message in history.json() if message["id"] == run.run_id]
+        self.assertEqual(len(records), 1)
+        self.assertEqual((records[0]["role"], records[0]["content"]), (1, "reviewed result"))
+
+        response = await chat_notifications({"user_id": self.owner}, service, "0-0")
+        frame = await asyncio.wait_for(anext(response.body_iterator), 2)
+        await response.body_iterator.aclose()
+        self.assertIn("event: subagent_reply", frame)
+        self.assertEqual(json.loads(frame.split("data: ")[1]), {"session_id": "first", "message_id": run.run_id})
+        self.assertEqual(response.media_type, "text/event-stream")
+        other = manager.queue.replies(self.other_user, None)
+        self.assertEqual((await anext(other))["id"], "0-0")
+        await other.aclose()
+        invalid = await self._request("GET", "/chat/notifications", user=self.owner, headers={
+            **self.authorization[self.owner], "Last-Event-ID": "invalid",
+        })
+        self.assertEqual(invalid.status_code, 422)
+        unauthenticated = await self._request("GET", "/chat/notifications")
+        self.assertEqual(unauthenticated.status_code, 401)
+        LOGGER.info("原会话仅有一条主 Agent 复核回复，通知已按用户隔离")
 
     async def test_multiple_pins_can_be_set_and_removed_independently(self):
         """多个会话可同时置顶，组内按更新时间排序，重复置顶与取消置顶不会影响其他会话。"""

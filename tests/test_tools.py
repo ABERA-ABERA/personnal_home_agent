@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langgraph.checkpoint.memory import InMemorySaver
 from langsmith import tracing_context
 
 
@@ -38,10 +39,11 @@ class ShellPermissionTests(unittest.TestCase):
             tracing_context(enabled=False),
             patch("langchain.chat_models.init_chat_model", return_value=model),
         ):
-            app = runpy.run_module("app.mainAgentbuilder", run_name="shell_permission_test")
+            app = runpy.run_module("app.Agents.mainAgentbuilder", run_name="shell_permission_test")
+            agent = app["_build_agent"](InMemorySaver(), app["Answer"])
             with patch("subprocess.Popen", side_effect=AssertionError("Host process started")) as spawn:
                 result = asyncio.run(
-                    app["agent"].ainvoke(
+                    agent.ainvoke(
                         {"messages": [HumanMessage(content="Test tool permissions")]},
                         config={"configurable": {"thread_id": "shell-permission-test"}},
                     )

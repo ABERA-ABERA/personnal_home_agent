@@ -24,6 +24,7 @@ export interface ConversationItem {
 const props = defineProps<{
   conversations: ConversationItem[]
   activeId: string | null
+  pendingReplies: ReadonlyMap<string, string>
   disabled: boolean
   loading?: boolean
   error?: string | null
@@ -189,7 +190,7 @@ function userInitial(): string {
               {{ conv.title }}
             </div>
             <span class="conv-date" :class="{ draft: conv.isDraft }">
-              {{ formatTimeLabel(conv) }}
+              {{ pendingReplies.has(conv.id) ? '新回复' : formatTimeLabel(conv) }}
             </span>
           </div>
         </div>
