@@ -5,7 +5,7 @@ import logging
 import unittest
 from dataclasses import replace
 from importlib import import_module
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 from deepagents.backends.utils import create_file_data
@@ -23,6 +23,7 @@ from Core.session_fence import SessionBusyError, acquire_session_fence
 from Core.subagent_queue import EVENTS, JOBS
 from Mapper.ConversationMessageMapper import ConversationDeletedError
 from Service.AgentManager import AgentManager
+from Service.SubagentErrorLog import SubagentErrorLog
 
 
 logger = logging.getLogger(__name__)
@@ -134,6 +135,72 @@ class SubagentTests(unittest.IsolatedAsyncioTestCase):
                     await releasing.wait()
             deliver.assert_awaited_once_with(run_id)
         logger.info("通知确认与关闭监听器同时发生，所有监听任务均已退出")
+
+    async def test_retry_summary_after_plain_answer(self):
+        self.model.responses = [
+            self.model.responses[0], AIMessage(content="plain answer"), tool_call("TaskSummary", summary="structured"),
+        ]
+        run_id = await self.submit()
+        await self.worker.execute(run_id)
+        run = await self.manager.get(self.context, run_id)
+        self.assertEqual(run.result.summary, "structured")
+        self.assertEqual(run.step_count, 4)
+        self.assertEqual(self.model.bound, ["TaskSummary"])
+        self.assertEqual(len(run.result.artifacts), 1)
+
+    async def test_fallback_after_two_summary_retries(self):
+        self.model.responses = [AIMessage(content=text) for text in ("first", "second", "final", "too many")]
+        run_id = await self.submit()
+        await self.worker.execute(run_id)
+        run = await self.manager.get(self.context, run_id)
+        self.assertEqual((run.status, run.step_count), ("completed", 3))
+        self.assertEqual(run.result.summary, "final")
+
+    async def test_continuous_execution_uses_one_invocation(self):
+        run_id = await self.submit()
+        run = await self.manager.get(self.context, run_id)
+        graph = build_child_agent(run, self.model, self.saver, queue=self.worker.queue)
+        with patch("Service.AgentManager.build_child_agent", return_value=graph), patch.object(
+            graph, "ainvoke", wraps=graph.ainvoke,
+        ) as invoke:
+            await self.worker.execute(run_id)
+        invoke.assert_awaited_once()
+        self.assertNotIn("interrupt_after", invoke.await_args.kwargs)
+        result = await self.manager.get(self.context, run_id)
+        self.assertEqual((result.status, result.step_count), ("completed", 3))
+        logger.info("单次图调用完成两次模型调用和一次工具执行")
+
+    async def test_pause_before_second_tool(self):
+        self.model.responses.insert(1, tool_call("write_file", file_path="/later.md", content="later"))
+        self.model.gate = asyncio.Event()
+        self.model.waiting = asyncio.Event()
+        run_id = await self.submit()
+        work = asyncio.create_task(self.worker.execute(run_id))
+        await asyncio.wait_for(self.model.waiting.wait(), 5)
+        await self.manager.control(self.context, run_id, "pause")
+        self.model.gate.set()
+        await asyncio.wait_for(work, 5)
+        paused = await self.manager.get(self.context, run_id)
+        self.assertEqual((paused.status, paused.step_count), ("paused", 3))
+        self.assertEqual(len(paused.workspace.artifacts), 1)
+        await self.manager.control(self.context, run_id, "resume")
+        await self.new_manager().execute(run_id)
+        result = await self.manager.get(self.context, run_id)
+        self.assertEqual((result.status, result.step_count), ("completed", 5))
+        self.assertEqual(len(result.workspace.artifacts), 2)
+        logger.info("挂起后第二次写文件等待恢复，模型没有重复运行")
+
+    async def test_step_budget_blocks_next_tool(self):
+        run_id = await self.submit()
+        current = await self.manager.get(self.context, run_id)
+        near_limit = current.model_copy(update={"step_count": 59})
+        self.assertTrue(await self.manager.queue.save(current, near_limit))
+        with self.assertLogs("Service.SubagentErrorLog", level="ERROR") as logs:
+            await self.worker.execute(run_id)
+        result = await self.manager.get(self.context, run_id)
+        self.assertEqual((result.status, result.step_count), ("failed", 60))
+        self.assertFalse(result.workspace.artifacts)
+        self.assertIn("子任务超过执行步数限制", logs.output[0])
 
     async def test_pause_then_resume_on_another_worker(self):
         self.model.gate = asyncio.Event()
@@ -258,6 +325,28 @@ class SubagentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.worker.queue.active(other.thread_id), [])
         self.assertEqual((await self.worker.get(self.context, run_id)).status, "queued")
         logger.info("拒绝越权工具、无效工作区和其他会话的控制请求")
+
+    async def test_child_exceptions_insert_log_with_run_context(self):
+        database = MagicMock()
+        database.execute = AsyncMock()
+        database.__aenter__.return_value = database
+        database.begin = MagicMock()
+        self.worker.errors = SubagentErrorLog(MagicMock(return_value=database))
+        self.model.responses = [tool_call("compute", query="1/0"), tool_call("TaskSummary", summary="done")]
+        run_id = await self.submit()
+        with patch.object(self.worker, "_save_progress", side_effect=RuntimeError("write failed token=private-value")):
+            await self.worker.execute(run_id)
+        failed = await self.manager.get(self.context, run_id)
+        self.assertEqual(failed.status, "failed")
+        inserts = [call.args[1] for call in database.execute.await_args_list]
+        self.assertEqual(
+            [(row["stage"], row["exception_type"], row["tool_name"]) for row in inserts],
+            [("tool", "ZeroDivisionError", "compute"), ("execute", "RuntimeError", None)],
+        )
+        self.assertTrue(all(str(row["run_id"]) == run_id and row["session_id"] == "test" for row in inserts))
+        self.assertIn("_run_agent", inserts[1]["stack_trace"])
+        self.assertNotIn("private-value", str(inserts))
+        logger.info("已验证工具异常和任务失败的日志入库参数 run=%s", run_id)
 
     async def test_failure_redelivery_and_deleted_conversation(self):
         run_id = await self.submit()

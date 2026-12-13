@@ -32,6 +32,7 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 # 已停用 PostgreSQL 长期记忆工具。
 # from app.Tools.memory_tools import memory_tools
 from app.RAG.DataSaver import RAG_Tools
+from app.Harness.model_fallback_harness_middleware import configured_fallback_middleware
 from app.request_context import AgentContext
 from Domain.DTO.SubagentDTO import AgentRunState
 from Service.AgentManager import AgentManager
@@ -85,7 +86,7 @@ def _build_agent(
 ):
     delegation_prompt = (
         "需要委派独立后台任务时，用 subAgentsAsTool，为每个子任务指定不同的 agentsID 和虚拟目录，"
-        "只预授权所需工具。其他可用工具由子任务逐次申请，等待授权期间你仍正常回答用户。"
+        "工作区文件工具默认放行，其余工具按需预授权。未预授权的可用工具由子任务逐次申请，等待授权期间你仍正常回答用户。"
         "提交后告知用户已排队，结束本轮，不要等待或轮询。"
         "每个任务结束后都会自动复核并回复。用户要求查询、暂停、恢复或停止时按 run_id 调用相应工具。"
         if enable_subagents else ""
@@ -104,7 +105,8 @@ def _build_agent(
             #"以返回正文作为结论的依据，尤其要核对人名等专有词。"
         ),
         middleware=[
-            FilesystemMiddleware(backend=StateBackend()), 
+            FilesystemMiddleware(backend=StateBackend()),
+            *configured_fallback_middleware(), 
             ModelCallLimitMiddleware(
             run_limit=10,          # 单次用户提问最多允许调用模型 8 个回合
             thread_limit=50,      # 整个 thread_id 会话累计最多允许 50 个回合（防恶意刷额度）
@@ -149,6 +151,7 @@ async def review_subagent(run: AgentRunState, files: dict[str, FileData]) -> str
         ),
         middleware=[
             FilesystemMiddleware(backend=StateBackend(), tools=["ls", "read_file"]),
+            *configured_fallback_middleware(),
             ModelCallLimitMiddleware(run_limit=6, exit_behavior="error"),
         ],
     )

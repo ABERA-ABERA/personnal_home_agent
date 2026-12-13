@@ -8,6 +8,7 @@ from uuid import UUID, uuid5
 from fastapi import Depends, HTTPException, Request
 from langgraph.types import Command, Interrupt
 from redis.exceptions import RedisError
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.Agents.approval_center import approval_args, resume_command
@@ -19,6 +20,7 @@ from Domain.DTO.ApprovalDTO import ApprovalChoice, ApprovalMessage
 from Domain.DTO.SubagentDTO import AgentRunState
 from Domain.Entity.AgentApproval import AgentApproval
 from Mapper.AgentApprovalMapper import AgentApprovalMapper
+from Service.SubagentErrorLog import SubagentErrorLog
 
 
 logger = logging.getLogger(__name__)
@@ -50,10 +52,12 @@ def _message(row: AgentApproval) -> ApprovalMessage:
 class AgentApprovalService:
     def __init__(
         self, session_factory: async_sessionmaker[AsyncSession], redis: RedisStore, queue: SubagentQueue,
+        *, errors: SubagentErrorLog | None = None,
     ):
         self.sessions = session_factory
         self.redis = redis
         self.queue = queue
+        self.errors = errors or SubagentErrorLog()
 
     async def request_or_resume(self, run: AgentRunState, items: tuple[Interrupt, ...]) -> Command | None:
         """调用方持有子线程租约。事务提交后才允许发布通知或执行工具。"""
@@ -120,7 +124,8 @@ class AgentApprovalService:
                         result = _message(row)
         except SessionBusyError as exc:
             raise HTTPException(409, detail="任务状态更新中，请稍后重试") from exc
-        except (SessionFenceUnavailableError, RedisError) as exc:
+        except (SessionFenceUnavailableError, RedisError, SQLAlchemyError) as exc:
+            await self.errors.record("approval_decision", exc, run_id=target.run_id, session_id=target.session_id)
             raise HTTPException(503, detail="任务调度暂不可用，请重试") from exc
         logger.info("已提交审批 id=%s status=%s ready=%s", approval_id, status, ready)
         await self._notify(run)
@@ -151,8 +156,8 @@ class AgentApprovalService:
     async def _notify(self, run: AgentRunState) -> None:
         try:
             await self.queue.approval_changed(run)
-        except RedisError:
-            logger.warning("审批已落库，页面可通过查询同步 run=%s", run.run_id)
+        except RedisError as error:
+            await self.errors.record("approval_notify", error, run_id=run.run_id, session_id=run.session_id)
 
 
 def get_approval_service(request: Request) -> AgentApprovalService:

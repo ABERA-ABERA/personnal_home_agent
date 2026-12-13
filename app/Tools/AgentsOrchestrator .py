@@ -38,8 +38,8 @@ async def subAgentsAsTool(
     """异步提交子任务，立即返回 run_id 和排队状态。每个活动子 Agent 使用不同 agentsID。
 
     TaskPrompte 是完整的独立任务。workspace 中的文本作为输入副本，子任务看到的根目录为 /。
-    toolsPermission 仅列出要预授权的工具，空列表表示不预授权。各类型均可指定
-    ls、read_file、write_file、edit_file、glob、grep、write_todos。workspace 只限定文件范围。
+    所有子任务在私有工作区内均可直接使用 ls、read_file、write_file、edit_file、glob、grep。
+    toolsPermission 仅需列出额外预授权的工具，如 write_todos。空列表表示仅放行工作区文件工具。
     该类型支持但未预授权的工具逐次向用户申请，仅允许本次调用。普通恢复无法代替用户批准。
     normal_agent 可选 compute、web_search 和知识库工具，browser_agent 可选 web_search，
     search_agent 可选 web_search、rag_search、rag_search_by_payload、rag_search_by_time_range。

@@ -6,6 +6,8 @@ from typing import Annotated
 
 from fastapi import Depends, FastAPI
 from redis.asyncio import Redis
+from redis.asyncio.retry import Retry
+from redis.backoff import ExponentialBackoff
 from starlette.requests import HTTPConnection
 
 from Core.config import get_settings
@@ -82,7 +84,13 @@ async def redis_lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     client = Redis(**options, max_connections=config.max_connections)
     # XREAD BLOCK 会暂时独占连接，单独的连接池避免挤占鉴权、续锁和写事件。
-    stream_reader = Redis(**options, max_connections=max(64, config.max_connections))
+    # 子任务通知 XREAD 最长阻塞 30 秒，给网络和服务端调度留出余量。
+    stream_reader = Redis(
+        **options,
+        max_connections=max(64, config.max_connections),
+        socket_timeout=45,
+        retry=Retry(ExponentialBackoff(base=0.5, cap=4), retries=3),
+    )
     app.state.redis_store = RedisStore(client)
     app.state.redis_stream_reader = stream_reader
     try:

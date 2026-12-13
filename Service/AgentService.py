@@ -31,6 +31,7 @@ from Domain.DTO.AgentDTO import AgentChatTask, ApprovalDecision
 from Domain.DTO.SubagentDTO import AgentRunState
 from Mapper.ConversationMessageMapper import ConversationDeletedError, ConversationMessageMapper
 from Service.AgentManager import AgentManager
+from Service.SubagentErrorLog import SubagentErrorLog
 from Service.AgentApprovalService import AgentApprovalService
 
 
@@ -67,8 +68,13 @@ class AgentService:
         self._redis = redis
         self._stream_chat = stream_chat
         self._streaming_agent = build_streaming_agent(checkpointer)
-        self.approvals = AgentApprovalService(session_factory, redis, SubagentQueue(redis, stream_reader))
-        self.agent_manager = AgentManager(redis, checkpointer, model, self._subagent_reply, approvals=self.approvals)
+        errors = SubagentErrorLog(session_factory)
+        self.approvals = AgentApprovalService(
+            session_factory, redis, SubagentQueue(redis, stream_reader), errors=errors,
+        )
+        self.agent_manager = AgentManager(
+            redis, checkpointer, model, self._subagent_reply, approvals=self.approvals, errors=errors,
+        )
 
     async def _subagent_reply(self, run: AgentRunState, files: dict[str, FileData]) -> UUID:
         """由完成监听器持有主会话租约，追加一条可重放的助手消息。"""

@@ -158,7 +158,7 @@ class SubagentQueue:
             cursor = latest[0][0] if latest else "0-0"
             yield {"type": "ready", "id": cursor, "data": {}}
         while True:
-            batches = await self.reader.xread({key: cursor}, count=50, block=15000)
+            batches = await self.reader.xread({key: cursor}, count=50, block=30000)
             if not batches:
                 yield None
             for _, entries in batches:

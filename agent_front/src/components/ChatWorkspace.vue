@@ -14,8 +14,11 @@ import MessageItem from './MessageItem.vue'
 import SseInspector from './SseInspector.vue'
 import ConversationSidebar, { type ConversationItem } from './ConversationSidebar.vue'
 import InterruptApprovalCard from './InterruptApprovalCard.vue'
+import SubagentApprovalBar from './SubagentApprovalBar.vue'
 import { FastApiSseTransport } from '../adapters/fastApiSseTransport'
 import { useAuth } from '../composables/useAuth'
+import { useToolApprovals } from '../composables/useToolApprovals'
+import { partitionAnchoredApprovals } from '../utils/approvalTimeline'
 import type { ConversationSessionRecord } from '../types/conversation'
 import type {
   ChatTransportChannel,
@@ -53,6 +56,7 @@ const wsEventsByThread = ref<Record<string, RawWsLogItem[]>>({})
 const wsSummaryByThread = ref<Record<string, WsMonitorSummary>>({})
 const chatScrollRef = ref<HTMLElement | null>(null)
 const pendingReplies = ref(new Map<string, string>())
+const messageServerIdByLocalId = ref<Record<string, string>>({})
 
 const INFLIGHT_TTL_MS = 10 * 60 * 1000
 
@@ -205,6 +209,14 @@ const transport = new FastApiSseTransport({
   onUnauthorized: (detail) => {
     void handleSessionExpired(detail)
   },
+  onMessageMeta: (messageId, meta) => {
+    if (meta.id && messageId !== meta.id) {
+      messageServerIdByLocalId.value = {
+        ...messageServerIdByLocalId.value,
+        [messageId]: meta.id,
+      }
+    }
+  },
   onRawEvent: (item) => {
     const list = rawEventsByThread.value[item.threadId] ?? []
     list.push(item)
@@ -276,15 +288,42 @@ const messages = useMessages(stream)
 const toolCalls = useToolCalls(stream)
 const isLoading = stream.isLoading
 const activeInterrupt = stream.interrupt
+const approvals = useToolApprovals(transport)
+
+watch(
+  () => currentUser.value?.id ?? null,
+  (nextId, prevId) => {
+    if (prevId !== undefined && nextId !== prevId) {
+      approvals.resetAll()
+      pendingReplies.value.clear()
+      messageServerIdByLocalId.value = {}
+    }
+  },
+)
 
 watch(token, (value, _, onCleanup) => {
   if (!value) return
   const controller = new AbortController()
   onCleanup(() => controller.abort())
-  void transport.listenForReplies(controller.signal, (sessionId, messageId) => {
-    pendingReplies.value.set(sessionId, messageId)
-    void refreshServerConversations({ silent: true })
-  })
+  void transport.listenForReplies(
+    controller.signal,
+    (sessionId, messageId) => {
+      pendingReplies.value.set(sessionId, messageId)
+      void refreshServerConversations({ silent: true })
+    },
+    {
+      onReady: () => {
+        void approvals.handleNotificationReady()
+      },
+      onReconnect: () => {
+        void approvals.handleNotificationReconnect()
+        void refreshServerConversations({ silent: true })
+      },
+      onApprovalChanged: (sessionId, runId) => {
+        void approvals.handleApprovalChanged(sessionId, runId)
+      },
+    },
+  )
 }, { immediate: true })
 
 // Queue a history refresh if the original answer is still streaming or awaiting approval.
@@ -303,6 +342,7 @@ watch(
       await transport.loadConversationHistory(id)
       if (id === threadId.value) await activateConversationThread(id, { forceReset: true })
       if (pendingReplies.value.get(id) === messageId) pendingReplies.value.delete(id)
+      if (id === threadId.value) void approvals.syncSessionApprovals(id)
     } catch (error) {
       conversationLoadError.value = error instanceof Error ? error.message : String(error)
     } finally {
@@ -321,12 +361,14 @@ async function activateConversationThread(
   }
   transport.setThreadId(sessionId)
   threadId.value = sessionId
+  approvals.setActiveSession(sessionId)
   await controller.hydrate(sessionId)
 }
 
 async function deactivateConversationThread(): Promise<void> {
   const controller = stream[STREAM_CONTROLLER]
   threadId.value = null
+  approvals.setActiveSession(null)
   await controller.hydrate(null)
 }
 
@@ -432,7 +474,11 @@ async function refreshServerConversations(options?: {
 
 async function handleRefreshConversations(): Promise<void> {
   if (isLoading.value || isLoadingConversations.value || busyConversationId.value) return
-  await refreshServerConversations({ reloadActiveMessages: Boolean(threadId.value) })
+  await Promise.all([
+    refreshServerConversations({ reloadActiveMessages: Boolean(threadId.value) }),
+    approvals.syncPendingApprovals(),
+    threadId.value ? approvals.syncSessionApprovals(threadId.value) : Promise.resolve(),
+  ])
 }
 
 async function initializeConversations(): Promise<void> {
@@ -440,12 +486,17 @@ async function initializeConversations(): Promise<void> {
     const validSession = await validateSession()
     if (!validSession || !token.value) return
 
-    const serverSessions = await transport.listConversations()
+    const [serverSessions] = await Promise.all([
+      transport.listConversations(),
+      approvals.syncPendingApprovals(),
+    ])
     conversations.value = mergeServerAndDraftConversations(serverSessions)
     threadId.value = null
+    approvals.setActiveSession(null)
   } catch (error) {
     conversationLoadError.value = error instanceof Error ? error.message : String(error)
     threadId.value = null
+    approvals.setActiveSession(null)
   } finally {
     isLoadingConversations.value = false
   }
@@ -473,12 +524,23 @@ const displayMessages = computed(() =>
   messages.value.filter((m) => m.getType() !== 'tool'),
 )
 
+const anchoredApprovals = computed(() =>
+  partitionAnchoredApprovals(
+    displayMessages.value,
+    approvals.activeSessionApprovals.value,
+    messageServerIdByLocalId.value,
+  ),
+)
+
 const subtleStatus = computed<{ text: string; cls: string } | null>(() => {
   if (activeError.value) return { text: '请求异常', cls: 'badge-error' }
   if (runSummary.value?.status === 'reconnecting') return { text: '正在重连', cls: 'badge-warn' }
   if (activeInterrupt.value && !isLoading.value) return { text: '等待确认', cls: 'badge-warn' }
   if (hasRunningTool.value) return { text: '调用工具中', cls: 'badge-warn' }
   if (isLoading.value) return { text: '回复中', cls: 'badge-live' }
+  if (approvals.activePendingCount.value > 0) {
+    return { text: `待审批 ${approvals.activePendingCount.value}`, cls: 'badge-warn' }
+  }
   return null
 })
 
@@ -496,6 +558,15 @@ watch(
     void scrollToBottom()
   },
   { deep: false },
+)
+
+watch(
+  () => approvals.activeSessionApprovals.value.length,
+  (nextLen, prevLen) => {
+    if (nextLen > (prevLen ?? 0)) {
+      void scrollToBottom()
+    }
+  },
 )
 
 async function handleSend(customPrompt?: string): Promise<void> {
@@ -540,7 +611,11 @@ async function handleSyncCurrentConversation(): Promise<void> {
   isLoadingConversations.value = true
   conversationLoadError.value = null
   try {
-    await selectAndLoadConversation(current)
+    await Promise.all([
+      selectAndLoadConversation(current),
+      approvals.syncSessionApprovals(current),
+      approvals.syncPendingApprovals(),
+    ])
   } catch (error) {
     conversationLoadError.value = error instanceof Error ? error.message : String(error)
   } finally {
@@ -577,10 +652,16 @@ async function handleSelectConversation(id: string): Promise<void> {
 
   isLoadingConversations.value = true
   conversationLoadError.value = null
+  approvals.setActiveSession(id)
   let autoResumeTask: InflightTaskRecord | null = null
   try {
-    autoResumeTask = await selectAndLoadConversation(id)
+    const [resumeTask] = await Promise.all([
+      selectAndLoadConversation(id),
+      approvals.syncSessionApprovals(id),
+    ])
+    autoResumeTask = resumeTask
   } catch (error) {
+    approvals.setActiveSession(threadId.value)
     conversationLoadError.value = error instanceof Error ? error.message : String(error)
   } finally {
     isLoadingConversations.value = false
@@ -668,6 +749,7 @@ async function handleRemoveConversation(id: string): Promise<void> {
   }
 
   transport.resetConversation(id)
+  approvals.clearSession(id)
   pendingReplies.value.delete(id)
   clearInflightTask(id)
   delete rawEventsByThread.value[id]
@@ -693,6 +775,9 @@ function handleClearWsLogs(): void {
 
 async function handleSessionExpired(detail?: string): Promise<void> {
   transport.abortActiveRun()
+  approvals.resetAll()
+  pendingReplies.value.clear()
+  messageServerIdByLocalId.value = {}
   clearAllInflightTasks()
   await transport.close()
   logout(detail || '登录状态已过期，请重新登录')
@@ -700,6 +785,9 @@ async function handleSessionExpired(detail?: string): Promise<void> {
 
 async function handleLogout(): Promise<void> {
   transport.abortActiveRun()
+  approvals.resetAll()
+  pendingReplies.value.clear()
+  messageServerIdByLocalId.value = {}
   clearAllInflightTasks()
   await transport.close()
   logout()
@@ -727,6 +815,7 @@ function handleKeydown(e: KeyboardEvent): void {
       :conversations="conversations"
       :active-id="threadId"
       :pending-replies="pendingReplies"
+      :pending-approvals="approvals.pendingCountBySession.value"
       :disabled="isLoading || isLoadingConversations || Boolean(busyConversationId)"
       :loading="isLoadingConversations"
       :error="conversationLoadError"
@@ -831,7 +920,7 @@ function handleKeydown(e: KeyboardEvent): void {
         </div>
 
         <!-- Empty newly created conversation -->
-        <div v-else-if="displayMessages.length === 0" class="welcome-stage">
+        <div v-else-if="displayMessages.length === 0 && approvals.activeSessionApprovals.value.length === 0" class="welcome-stage">
           <div class="welcome-inner compact">
             <div class="welcome-emblem small" aria-hidden="true">
               <svg viewBox="0 0 24 24" width="22" height="22" fill="none">
@@ -860,17 +949,38 @@ function handleKeydown(e: KeyboardEvent): void {
 
         <!-- Conversation Thread -->
         <div v-else class="messages-container">
-          <MessageItem
-            v-for="(msg, idx) in displayMessages"
-            :key="msg.id ?? idx"
-            :message="msg"
-            :tool-calls="toolCalls"
-            :user-label="currentUser?.nickname"
-            :is-streaming-last="
-              isLoading &&
-              idx === displayMessages.length - 1 &&
-              msg.getType() === 'ai'
-            "
+          <template v-for="(msg, idx) in displayMessages" :key="msg.id ?? idx">
+            <MessageItem
+              :message="msg"
+              :tool-calls="toolCalls"
+              :user-label="currentUser?.nickname"
+              :is-streaming-last="
+                isLoading &&
+                idx === displayMessages.length - 1 &&
+                msg.getType() === 'ai'
+              "
+            />
+            <SubagentApprovalBar
+              v-for="approval in anchoredApprovals.byMessageIndex.get(idx) ?? []"
+              :key="approval.id"
+              :approval="approval"
+              :submitting="Boolean(approvals.submittingById.value[approval.id])"
+              :error="approvals.errorById.value[approval.id] ?? null"
+              :notice="approvals.noticeById.value[approval.id] ?? null"
+              @decide="approvals.submitDecision"
+              @refresh="approvals.refreshApproval"
+            />
+          </template>
+
+          <SubagentApprovalBar
+            v-for="approval in anchoredApprovals.trailing"
+            :key="approval.id"
+            :approval="approval"
+            :submitting="Boolean(approvals.submittingById.value[approval.id])"
+            :error="approvals.errorById.value[approval.id] ?? null"
+            :notice="approvals.noticeById.value[approval.id] ?? null"
+            @decide="approvals.submitDecision"
+            @refresh="approvals.refreshApproval"
           />
 
           <div

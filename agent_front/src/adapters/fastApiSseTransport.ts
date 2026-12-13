@@ -27,6 +27,17 @@ import type {
   ConversationMessageRecord,
   ConversationSessionRecord,
 } from '../types/conversation'
+import type {
+  NotificationStreamHandlers,
+  ToolApprovalChoice,
+  ToolApprovalRecord,
+} from '../types/approval'
+import {
+  fetchApprovalById,
+  fetchPendingApprovals,
+  fetchSessionApprovals,
+  submitApprovalDecision,
+} from '../api/approvals'
 import {
   deleteConversation,
   fetchConversationMessages,
@@ -219,16 +230,40 @@ export class FastApiSseTransport implements AgentServerAdapter {
     return await this.withAuthorizedToken((token) => fetchConversations(token))
   }
 
+  async listPendingApprovals(): Promise<ToolApprovalRecord[]> {
+    return await this.withAuthorizedToken((token) => fetchPendingApprovals(token))
+  }
+
+  async listSessionApprovals(sessionId: string): Promise<ToolApprovalRecord[]> {
+    return await this.withAuthorizedToken((token) => fetchSessionApprovals(sessionId, token))
+  }
+
+  async getApproval(approvalId: string): Promise<ToolApprovalRecord> {
+    return await this.withAuthorizedToken((token) => fetchApprovalById(approvalId, token))
+  }
+
+  async decideApproval(
+    approvalId: string,
+    decision: ToolApprovalChoice,
+  ): Promise<ToolApprovalRecord> {
+    return await this.withAuthorizedToken((token) =>
+      submitApprovalDecision(approvalId, decision, token),
+    )
+  }
+
   async listenForReplies(
     signal: AbortSignal,
     onReply: (sessionId: string, messageId: string) => void,
+    handlers?: NotificationStreamHandlers,
   ): Promise<void> {
     // This stream outlives individual chat turns and has its own Redis cursor.
     let cursor = ''
-    let delay = 1000
+    const baseDelay = Math.max(10, this.callbacks.reconnectBaseDelayMs ?? 1000)
+    let delay = baseDelay
     while (!signal.aborted) {
-      const token = this.callbacks.getAuthToken?.()
+      const token = this.callbacks.getAuthToken?.()?.trim()
       if (!token) return
+      const isReconnect = Boolean(cursor)
       try {
         const response = await fetch('/chat/notifications', {
           signal,
@@ -241,21 +276,41 @@ export class FastApiSseTransport implements AgentServerAdapter {
           this.callbacks.onUnauthorized?.()
           return
         }
+        if (response.status === 422 && cursor) {
+          cursor = ''
+          throw new Error('通知游标已失效')
+        }
         if (!response.ok || !response.body) throw new Error('通知连接失败')
+        delay = baseDelay
+        if (isReconnect) {
+          handlers?.onReconnect?.()
+        }
         for await (const frame of readSseFrames(response.body)) {
-          const id = /^id: *(\d+-\d+)\s*$/m.exec(frame)?.[1]
-          if (!id || id === cursor) continue
-          delay = 1000
-          if (/^event: *ready\s*$/m.test(frame)) {
+          if (signal.aborted) break
+          const id = /^id:\s*([^\r\n]+?)\s*$/m.exec(frame)?.[1]
+          const eventName = /^event:\s*([^\r\n]+?)\s*$/m.exec(frame)?.[1]
+          if (!id || id === cursor || !eventName) continue
+          if (eventName === 'ready') {
             cursor = id
+            handlers?.onReady?.()
             continue
           }
           // A broken connection may leave an incomplete event after its id.
-          if (!/^event: *subagent_reply\s*$/m.test(frame)) continue
-          const data = JSON.parse(/^data: *(.*)$/m.exec(frame)?.[1] ?? '{}')
-          if (typeof data.session_id !== 'string' || typeof data.message_id !== 'string') continue
-          onReply(data.session_id, data.message_id)
-          cursor = id
+          const dataLines = frame
+            .split(/\r?\n/)
+            .filter((line) => line.startsWith('data:'))
+            .map((line) => line.slice(5).trimStart())
+          if (dataLines.length === 0) continue
+          const data = JSON.parse(dataLines.join('\n')) as Record<string, unknown>
+          if (eventName === 'subagent_reply') {
+            if (typeof data.session_id !== 'string' || typeof data.message_id !== 'string') continue
+            onReply(data.session_id, data.message_id)
+            cursor = id
+          } else if (eventName === 'approval_changed') {
+            if (typeof data.session_id !== 'string' || typeof data.run_id !== 'string') continue
+            handlers?.onApprovalChanged?.(data.session_id, data.run_id)
+            cursor = id
+          }
         }
       } catch {
         if (signal.aborted) return

@@ -179,18 +179,29 @@ class ApprovalTests(ConversationTestFixture):
         self.assertEqual(history.json()[-4]["id"], row["after_message_id"])
         logger.info("子任务等待时主 Agent 免审批执行同一工具，子任务完成后原会话追加复核回复")
 
-    async def test_workspace_path_does_not_grant_write_permission(self):
-        self.model.responses[0] = tool_call("write_file", file_path="/answer.md", content="file")
-        run = await self.submit(["read_file"])
+    async def test_private_workspace_tools_skip_approval(self):
+        self.model.responses = [
+            tool_call("write_file", file_path="/answer.md", content="draft"),
+            tool_call("edit_file", file_path="/answer.md", old_string="draft", new_string="final"),
+            tool_call("read_file", file_path="/answer.md"),
+            tool_call("ls", path="/"),
+            tool_call("glob", pattern="*.md"),
+            tool_call("grep", pattern="final"),
+            *self.model.responses,
+        ]
+        run = await self.submit()
         await self.manager.execute(run.run_id)
-        row, = await self.messages()
-        self.assertEqual(row["tool_name"], "write_file")
-        self.assertEqual((await self.manager.get(self.ctx, run.run_id)).workspace.artifacts, [])
+        row, = await self.messages(pending_only=False)
+        self.assertEqual(row["tool_name"], "compute")
+        files = await self.tools(run)
+        self.assertEqual([m.name for m in files], ["write_file", "edit_file", "read_file", "ls", "glob", "grep"])
+        self.assertTrue(all(m.status == "success" for m in files))
+        self.assertIn("final", files[2].text)
         self.assertEqual((await self.choose(row)).status_code, 200)
         await self.manager.execute(run.run_id)
         result = await self.manager.get(self.ctx, run.run_id)
         self.assertEqual(result.result.artifacts, [f"/work/{run.run_id}/answer.md"])
-        logger.info("授权目录与工具权限独立，审批前无文件产物")
+        logger.info("私有工作区文件工具直接执行，未预授权的计算工具仍需审批")
 
     async def test_delete_conversation_invalidates_and_cleans_up(self):
         run = await self.submit()

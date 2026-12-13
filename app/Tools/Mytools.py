@@ -5,6 +5,9 @@ import os
 from dotenv import load_dotenv
 from langchain.tools import tool
 from pydantic import BaseModel
+
+from Core.subagent_errors import report_child_error
+
 load_dotenv()
 
 
@@ -65,13 +68,17 @@ async def compute(query: str) -> int | float | str:
     try:
         tree = ast.parse(expression.replace("^", "**"), mode="eval")
         return _evaluate_math(tree.body)
-    except SyntaxError:
+    except SyntaxError as error:
+        await report_child_error("compute", error)
         return "计算失败：表达式语法无效"
-    except ZeroDivisionError:
+    except ZeroDivisionError as error:
+        await report_child_error("compute", error)
         return "计算失败：除数不能为零"
-    except OverflowError:
+    except OverflowError as error:
+        await report_child_error("compute", error)
         return "计算失败：数值超出范围"
     except ValueError as error:
+        await report_child_error("compute", error)
         return f"计算失败：{error}"
 
 @tool

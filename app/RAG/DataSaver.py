@@ -13,6 +13,8 @@ from functools import cache
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from dotenv import load_dotenv
+
+from Core.subagent_errors import report_child_error
 from langchain.tools import tool
 from qdrant_client import models
 from pydantic import BaseModel, Field, ValidationError
@@ -290,6 +292,7 @@ async def _search_report(
     try:
         documents = await search()
     except Exception as error:
+        await report_child_error("rag_search", error)
         if isinstance(error, _RagSearchError):
             code, guidance = error.code, str(error)
         elif isinstance(error, ValueError):
@@ -567,7 +570,8 @@ async def Rag_Query(
                 for point in rerank_candidates
                 if str(point.id) not in seen_ids
             )
-        except Exception:
+        except Exception as error:
+            await report_child_error("rag_rerank", error)
             logging.exception("HyDE 相关性重排失败，回退到 RRF 排名")
             rerank_status = "rrf_fallback"
             ranked_ids = [str(point.id) for point in rerank_candidates]

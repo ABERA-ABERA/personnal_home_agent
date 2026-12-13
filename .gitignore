@@ -9,3 +9,5 @@ node_modules/
 dist/
 *.tsbuildinfo
 Nouse/
+账密码.txt
+

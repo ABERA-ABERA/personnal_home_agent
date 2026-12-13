@@ -25,6 +25,7 @@ const props = defineProps<{
   conversations: ConversationItem[]
   activeId: string | null
   pendingReplies: ReadonlyMap<string, string>
+  pendingApprovals?: ReadonlyMap<string, number>
   disabled: boolean
   loading?: boolean
   error?: string | null
@@ -189,6 +190,13 @@ function userInitial(): string {
             >
               {{ conv.title }}
             </div>
+            <span
+              v-if="(pendingApprovals?.get(conv.id) ?? 0) > 0"
+              class="conv-approval-badge"
+              :title="`有 ${pendingApprovals?.get(conv.id)} 条待审批`"
+            >
+              待审批 {{ pendingApprovals?.get(conv.id) }}
+            </span>
             <span class="conv-date" :class="{ draft: conv.isDraft }">
               {{ pendingReplies.has(conv.id) ? '新回复' : formatTimeLabel(conv) }}
             </span>
@@ -472,7 +480,19 @@ function userInitial(): string {
   font-weight: 600;
 }
 
-.conv-item:hover .conv-date {
+.conv-approval-badge {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--warning-soft);
+  border: 1px solid #f0d7a3;
+  color: var(--warning);
+}
+
+.conv-item:hover .conv-date,
+.conv-item:hover .conv-approval-badge {
   display: none;
 }
 

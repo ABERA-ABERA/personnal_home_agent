@@ -6,7 +6,7 @@ app:
   ACCESS_TOKEN_EXPIRE_MINUTES: 120
   
 database:
-  url: "mysql+aiomysql://root:123456@localhost:3306/mydb"
+  url: "mysql+aiomysql://root:zx20040225@localhost:3306/mydb"
   pool_size: 20
 
 redis:
